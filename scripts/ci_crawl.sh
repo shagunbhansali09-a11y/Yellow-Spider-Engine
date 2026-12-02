@@ -32,6 +32,7 @@ for attempt in 1 2 3 4; do
     0) break ;;
     4) echo "::error::the target app is logged out. Log in again from a Codespace in the private repo (./scripts/login_target.sh)."; exit 4 ;;
     5) echo "Some PIDs could not be finished here; they go to the rescue machine."; break ;;
+    6) echo "::warning::The app asked for an update; the rescue machine installs the newest version and continues."; touch .state/machine_broken; break ;;
   esac
   if [ "${after:-0}" -le "${before:-0}" ]; then no_progress=$(( no_progress + 1 )); else no_progress=0; fi
   if [ "$no_progress" -ge 2 ]; then

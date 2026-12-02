@@ -1,5 +1,5 @@
 name: Set up emulator
-description: KVM, Android SDK (cached), Python deps and the saved the target app login (from the private repo)
+description: KVM, Android SDK (cached), Python deps, the crawler APK and the saved emulator (from the private repo)
 runs:
   using: composite
   steps:
@@ -31,6 +31,9 @@ runs:
     - name: Python dependencies
       shell: bash
       run: pip install --quiet -r requirements.txt
-    - name: Restore saved login (private)
+    - name: Get the crawler APK (private)
+      shell: bash
+      run: ./scripts/get_app.sh crawler
+    - name: Restore saved emulator (private), or create a fresh one on the first run
       shell: bash
       run: ./scripts/restore_login_state.sh

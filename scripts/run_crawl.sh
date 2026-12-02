@@ -193,6 +193,25 @@ logout_fail() {
   exit 4
 }
 
+# "Update required" screens (the app refuses to run until it is updated). Checked only when a
+# batch has stalled, so a product called "new version" cannot trigger it on its own.
+UPDATE_PROMPT_REGEX="${UPDATE_PROMPT_REGEX:-(Update (is )?(required|available)|[Pp]lease update|UPDATE NOW|Update now|Update the app|new version (is )?(available|required)|[Uu]pdate to continue)}"
+update_prompt_visible() {
+  local comp xml
+  comp="$(focused_component)"
+  [[ "$comp" == "$TARGET_PKG/"* ]] || return 1
+  adbs shell uiautomator dump /sdcard/upd.xml >/dev/null 2>&1 || return 1
+  xml="$(ashell cat /sdcard/upd.xml)"
+  grep -oE 'text="[^"]*"' <<< "$xml" | grep -qE -- "$UPDATE_PROMPT_REGEX"
+}
+mark_update_needed() {
+  warn "The app is asking to be updated. Flagging it; the rescue machine installs the newest version."
+  echo "update requested $(date -u +%FT%TZ)" > "$STATE_DIR/update-needed.txt"
+  if [ -n "${GH_REPO:-}" ]; then
+    gh release upload runs "$STATE_DIR/update-needed.txt" --clobber >/dev/null 2>&1 || warn "Could not write the update flag."
+  fi
+}
+
 relaunch_target() {
   log "Force-stopping and relaunching the target app (app data is kept)..."
   adbs shell am force-stop "$TARGET_PKG" >/dev/null 2>&1 || true
@@ -441,6 +460,12 @@ while [ "${#QUEUE[@]}" -gt 0 ]; do
   idx=$(( idx + 1 ))
   log "Batch $idx: $n PIDs ($(sort -u "$DONE_FILE" | grep -c . || true)/$total done)."
   if ! start_batch "$file.todo"; then BATCH_STATUS="dead"; else watch_batch "$n"; fi
+  if [ "$BATCH_STATUS" = "stall" ] && update_prompt_visible; then
+    save_diag "batch${idx}_update_required"
+    mark_update_needed
+    collect_batch "$idx"; write_missing
+    status="update"; break
+  fi
   if [ "$BATCH_STATUS" = "stall" ] || [ "$BATCH_STATUS" = "dead" ]; then
     save_diag "batch${idx}_${BATCH_STATUS}"
     [ "$BATCH_STATUS" = "stall" ] && has_hook profile_stop && profile_stop
@@ -485,6 +510,10 @@ if [ "${#ALL_PULLED[@]}" -gt 0 ]; then
 fi
 log "Result: ${done_n:-0}/$total PIDs crawled, ${missing_n:-0} missing ($status)."
 [ "${#FAILED[@]}" -eq 0 ] || { warn "${#FAILED[@]} PID(s) froze the crawler twice (listed in the private log)."; plog "Froze twice: ${FAILED[*]}"; }
+if [ "$status" = "update" ]; then
+  warn "Stopped: the app needs an update (flagged). ${missing_n:-0} item(s) are left for the rescue step."
+  exit 6
+fi
 if [ "${missing_n:-0}" -gt 0 ]; then
   warn "${missing_n} PID(s) not crawled; they are in output/missing.txt for the rescue step."
   exit 5

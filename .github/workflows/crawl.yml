@@ -51,6 +51,9 @@ concurrency:
 
 env:
   TARGET_PKG: ${{ secrets.TARGET_PKG }}
+  TARGET_APK_URL: ${{ secrets.TARGET_APK_URL }}
+  APKEEP_EMAIL: ${{ secrets.APKEEP_EMAIL }}
+  APKEEP_AAS_TOKEN: ${{ secrets.APKEEP_AAS_TOKEN }}
   ANDROID_HOME: /opt/android-sdk
   ANDROID_SDK_ROOT: /opt/android-sdk
   ANDROID_USER_HOME: /home/vscode/.android
@@ -71,6 +74,7 @@ jobs:
       run: ${{ steps.guard.outputs.run }}
       shards: ${{ steps.shards.outputs.list }}
     steps:
+      - uses: actions/checkout@v4
       - name: Skip if today's daily crawl already succeeded
         id: guard
         env:
@@ -111,6 +115,15 @@ jobs:
           gh api "repos/$GH_REPO" --jq .name > /dev/null || { echo "::error::PRIVATE_REPO_TOKEN cannot read the private repo (expired?)"; exit 1; }
           gh release view runs > /dev/null 2>&1 || gh release create runs --prerelease \
             --title "Crawl progress (temporary)" --notes "Per-run progress files used by the crawl engine; safe to ignore." > /dev/null
+      - name: Get the app once (private cache), so the machines do not all download it
+        if: steps.guard.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          GH_REPO: shagunbhansali09-a11y/yellow-spider-private
+        run: |
+          mode=""
+          if gh release download runs -p update-needed.txt -O /dev/null --clobber > /dev/null 2>&1; then mode=force; fi
+          ./scripts/get_app.sh warm $mode
 
   crawl:
     needs: plan
@@ -218,6 +231,9 @@ jobs:
       - name: Stop emulator cleanly
         if: always() && steps.pids.outputs.count != '0'
         run: timeout 180 ./scripts/stop_emulator.sh || true
+      - name: Save the updated app for the next runs (private)
+        if: success() && steps.pids.outputs.count != '0'
+        run: '[ -f .state/app_updated ] && { ./scripts/save_login_state.sh || echo "::warning::Could not save the updated app."; } || true'
       - name: Save diagnostics (private)
         if: always() && steps.pids.outputs.count != '0'
         run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-rescue"
@@ -253,6 +269,9 @@ jobs:
       - name: Stop emulator cleanly
         if: always() && steps.pids.outputs.count != '0'
         run: timeout 180 ./scripts/stop_emulator.sh || true
+      - name: Save the updated app for the next runs (private)
+        if: success() && steps.pids.outputs.count != '0'
+        run: '[ -f .state/app_updated ] && { ./scripts/save_login_state.sh || echo "::warning::Could not save the updated app."; } || true'
       - name: Save diagnostics (private)
         if: always() && steps.pids.outputs.count != '0'
         run: ./scripts/save_diagnostics.sh "diag-${{ github.run_id }}-${{ github.run_attempt }}-rescue2"

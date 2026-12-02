@@ -14,8 +14,12 @@ SYSIMG_PROPS="${ANDROID_HOME:-/opt/android-sdk}/system-images/android-35/google_
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 log "Downloading the saved login state..."
-gh release download "$RELEASE_TAG" -p "$ASSET*" -D "$work" --clobber 2>/dev/null \
-  || die "No saved login found (release '$RELEASE_TAG'). Open a Codespace and run ./scripts/login_target.sh once."
+if ! gh release download "$RELEASE_TAG" -p "$ASSET*" -D "$work" --clobber 2>/dev/null; then
+  # First run ever: nothing saved yet. Start from a fresh emulator; the app is installed by
+  # the crawl itself and the first successful run saves the result for the next ones.
+  log "No saved emulator state yet; creating a fresh one."
+  exec "$(dirname "$0")/create_avd.sh"
+fi
 
 # Join split parts (.part00, .part01, ...) back into one file.
 for base in "$ASSET" "$ASSET.enc"; do

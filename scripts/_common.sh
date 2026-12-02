@@ -212,11 +212,11 @@ expand_bundles() {
 filter_abi_splits() {
   local abi f name have=0 out=()
   abi="$(ashell getprop ro.product.cpu.abi)"; abi="${abi//-/_}"
-  for f in "$@"; do [[ "$(basename "$f")" == "split_config.${abi}.apk" ]] && have=1; done
+  for f in "$@"; do [[ "$(basename "$f")" =~ ^(split_)?config\.${abi}\.apk$ ]] && have=1; done
   for f in "$@"; do
     name="$(basename "$f")"
-    if [ "$have" = 1 ] && [[ "$name" =~ ^split_config\.(armeabi_v7a|arm64_v8a|x86|x86_64)\.apk$ ]] \
-       && [ "$name" != "split_config.${abi}.apk" ]; then
+    if [ "$have" = 1 ] && [[ "$name" =~ ^(split_)?config\.(armeabi_v7a|arm64_v8a|x86|x86_64)\.apk$ ]] \
+       && [[ ! "$name" =~ ^(split_)?config\.${abi}\.apk$ ]]; then
       continue
     fi
     out+=("$f")
@@ -255,21 +255,32 @@ apks_for_package() {
 
 ensure_target_installed() {
   [ -n "$TARGET_PKG" ] || die "TARGET_PKG is not set (add it as a secret, or in crawler.env)."
-  if pkg_installed "$TARGET_PKG"; then
-    log "the target app ($TARGET_PKG) is installed."
+  # A crawl that was blocked by an "update required" screen leaves a flag in the private repo;
+  # the next machine to start installs the newest version over the old one (data is kept).
+  local force="" stamp="$STATE_DIR/target_update_done"
+  if [ ! -f "$stamp" ] && [ -n "${GH_REPO:-}" ] \
+     && gh release download runs -p update-needed.txt -O /dev/null --clobber >/dev/null 2>&1; then
+    force=1
+  fi
+  if [ -z "$force" ] && pkg_installed "$TARGET_PKG"; then
+    log "The app ($TARGET_PKG) is installed."
     return 0
   fi
   local apks=()
+  if [ -n "$force" ]; then
+    log "An update was requested: fetching the newest version of the app."
+    "$REPO_ROOT/scripts/get_app.sh" app force || die "Could not fetch the newest app."
+  fi
   expand_bundles "$APK_DIR"
   mapfile -t apks < <(apks_for_package "$APK_DIR" "$TARGET_PKG")
   if [ "${#apks[@]}" -eq 0 ]; then
-    [ -n "${TARGET_APK_URL:-}" ] \
-      || die "the target app is not installed and ./apks/ has no the target app .apk. Put the APK (or split APKs) in ./apks/ or set the TARGET_APK_URL secret."
-    fetch_apks "$TARGET_APK_URL" "$APK_DIR" "target"
+    "$REPO_ROOT/scripts/get_app.sh" app || die "The app is not installed and could not be downloaded."
+    expand_bundles "$APK_DIR"
     mapfile -t apks < <(apks_for_package "$APK_DIR" "$TARGET_PKG")
-    [ "${#apks[@]}" -gt 0 ] || die "The downloaded file does not contain a $TARGET_PKG APK."
+    [ "${#apks[@]}" -gt 0 ] || die "The downloaded files do not contain a $TARGET_PKG APK."
   fi
   install_apk_set "$TARGET_PKG" "${apks[@]}"
+  if [ -n "$force" ]; then touch "$stamp" "$STATE_DIR/app_updated"; fi
 }
 
 # "pkg/activity" (or the window title) of what has focus right now.

@@ -78,3 +78,8 @@ while IFS= read -r old; do
 done < <(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep "^$ASSET" || true)
 gh release upload "$RELEASE_TAG" "${parts[@]}" --clobber >/dev/null
 log "Login state uploaded to release '$RELEASE_TAG'. The daily crawl will use it."
+# An updated app is now part of the saved state: the update request is done.
+if [ -f "$STATE_DIR/app_updated" ] && [ -n "${GH_REPO:-}" ]; then
+  gh release delete-asset runs update-needed.txt -y >/dev/null 2>&1 || true
+  rm -f "$STATE_DIR/app_updated"
+fi
