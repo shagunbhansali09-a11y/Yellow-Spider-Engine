@@ -163,14 +163,17 @@ upload_cache() {
   log "App cached in the private repo."
 }
 
-# A copy already held privately: the cache release, else app/target.apk in the private repo.
+# A copy already held privately: the cache release, else app/target.apkm or .apk in the private repo.
 private_copy() {
   local dir="$1"
   [ -n "${GH_REPO:-}" ] || return 1
   gh release download "$CACHE_TAG" -D "$dir" >/dev/null 2>&1 && find "$dir" -type f | grep -q . && return 0
-  gh api "repos/$GH_REPO/contents/app/target.apk" -H "Accept: application/vnd.github.raw" > "$dir/target.apk" 2>/dev/null \
-    && [ -s "$dir/target.apk" ] && return 0
-  rm -f "$dir/target.apk"
+  local name
+  for name in target.apkm target.apk; do
+    gh api "repos/$GH_REPO/contents/app/$name" -H "Accept: application/vnd.github.raw" > "$dir/$name" 2>/dev/null \
+      && [ -s "$dir/$name" ] && return 0
+    rm -f "$dir/$name"
+  done
   return 1
 }
 

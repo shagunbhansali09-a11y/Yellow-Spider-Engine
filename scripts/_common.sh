@@ -262,7 +262,18 @@ ensure_target_installed() {
      && gh release download runs -p update-needed.txt -O /dev/null --clobber >/dev/null 2>&1; then
     force=1
   fi
-  if [ -z "$force" ] && pkg_installed "$TARGET_PKG"; then
+  # app/version.txt in the private repo is the lowest version the saved emulator may keep.
+  local outdated="" want="" have=""
+  if [ -z "$force" ] && [ -n "${GH_REPO:-}" ] && pkg_installed "$TARGET_PKG"; then
+    want="$(gh api "repos/$GH_REPO/contents/app/version.txt" -H "Accept: application/vnd.github.raw" 2>/dev/null | tr -cd '0-9' || true)"
+    have="$(ashell dumpsys package "$TARGET_PKG" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1 || true)"
+    if [[ "$want" =~ ^[0-9]+$ ]] && [[ "$have" =~ ^[0-9]+$ ]] && [ "$have" -lt "$want" ]; then
+      outdated=1
+      log "Installed app is version $have; upgrading to at least $want."
+      "$REPO_ROOT/scripts/get_app.sh" app || die "Could not fetch the newer app."
+    fi
+  fi
+  if [ -z "$force$outdated" ] && pkg_installed "$TARGET_PKG"; then
     log "The app ($TARGET_PKG) is installed."
     return 0
   fi
