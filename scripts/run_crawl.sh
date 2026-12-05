@@ -145,6 +145,8 @@ setup_crawler() {
     if pkg_installed "$CRAWLER_PACKAGE" && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$sha" ]; then
       log "Crawler $CRAWLER_PACKAGE is installed and up to date."
     else
+      # A rebuilt helper may carry a new signing key; its settings are rewritten anyway.
+      pkg_installed "$CRAWLER_PACKAGE" && { ADB_TIMEOUT=120 adbs uninstall "$CRAWLER_PACKAGE" >/dev/null 2>&1 || true; }
       install_apk_set "$CRAWLER_PACKAGE" "${apks[@]}"
       printf '%s' "$sha" > "$stamp"
     fi

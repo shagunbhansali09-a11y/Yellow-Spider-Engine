@@ -1,0 +1,45 @@
+name: Build helper app
+
+# Builds the helper app from the source archive kept in the PRIVATE repo and puts the APK back
+# there. Logs here are public, so the build output goes to a private file only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/yellow-spider-private
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+          cache-disabled: true
+          add-job-summary: never
+      - name: Build (output kept private)
+        run: |
+          mkdir -p "$RUNNER_TEMP/src" && cd "$RUNNER_TEMP/src"
+          gh api "repos/$GH_REPO/contents/build/app_src.zip" -H "Accept: application/vnd.github.raw" > ../src.zip
+          unzip -q ../src.zip
+          if ! gradle --no-daemon assembleDebug > ../build.log 2>&1; then
+            gh release view debug > /dev/null 2>&1 || gh release create debug --prerelease --title "Crawl diagnostics (private)" --notes "private" > /dev/null
+            gh release upload debug ../build.log --clobber > /dev/null 2>&1 || true
+            echo "::error::Build failed; the log is in the private debug release."; exit 1
+          fi
+      - name: Save the APK to the private repo
+        run: |
+          apk="$RUNNER_TEMP/src/app/build/outputs/apk/debug/app-debug.apk"
+          sha="$(gh api "repos/$GH_REPO/contents/apks/crawler" --jq '.[] | select(.name=="crawler.apk") | .sha')"
+          python3 -c 'import base64,json,sys; print(json.dumps({"message":"Rebuilt helper app","sha":sys.argv[2],"content":base64.b64encode(open(sys.argv[1],"rb").read()).decode()}))' "$apk" "$sha" > "$RUNNER_TEMP/body.json"
+          gh api -X PUT "repos/$GH_REPO/contents/apks/crawler/crawler.apk" --input "$RUNNER_TEMP/body.json" > /dev/null
+          echo "Saved."
