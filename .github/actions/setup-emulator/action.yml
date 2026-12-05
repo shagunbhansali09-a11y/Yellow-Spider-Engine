@@ -1,5 +1,12 @@
 name: Set up emulator
 description: KVM, Android SDK (cached), Python deps, the crawler APK and the saved emulator (from the private repo)
+inputs:
+  ts-id:
+    description: Tailscale OAuth client ID (optional)
+  ts-secret:
+    description: Tailscale OAuth client secret (optional)
+  ts-exit:
+    description: Address of the exit node (optional)
 runs:
   using: composite
   steps:
@@ -40,3 +47,19 @@ runs:
     - name: Restore saved emulator (private), or create a fresh one on the first run
       shell: bash
       run: ./scripts/restore_login_state.sh
+    - name: Connect through the exit node
+      if: inputs.ts-exit != ''
+      uses: tailscale/github-action@v4
+      with:
+        oauth-client-id: ${{ inputs.ts-id }}
+        oauth-secret: ${{ inputs.ts-secret }}
+        tags: tag:ci
+        args: --exit-node=${{ inputs.ts-exit }}
+    # Logs here are public: print the country only, never the address.
+    - name: Check the connection country
+      if: inputs.ts-exit != ''
+      shell: bash
+      run: |
+        c="$(curl -s --max-time 60 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2 || true)"
+        echo "Connection country: ${c:-unknown}"
+        [ "$c" = "IN" ] || { echo "::error::Traffic is not going through an Indian connection. Is the exit node awake and approved?"; exit 1; }
