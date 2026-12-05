@@ -160,25 +160,33 @@ upload_cache() {
   log "App cached in the private repo."
 }
 
+# A copy already held privately: the cache release, else app/target.apk in the private repo.
+private_copy() {
+  local dir="$1"
+  [ -n "${GH_REPO:-}" ] || return 1
+  gh release download "$CACHE_TAG" -D "$dir" >/dev/null 2>&1 && find "$dir" -type f | grep -q . && return 0
+  gh api "repos/$GH_REPO/contents/app/target.apk" -H "Accept: application/vnd.github.raw" > "$dir/target.apk" 2>/dev/null \
+    && [ -s "$dir/target.apk" ] && return 0
+  rm -f "$dir/target.apk"
+  return 1
+}
+
 app() {
   [ -n "$TARGET_PKG" ] || die "TARGET_PKG is not set."
   local tmp; tmp="$(mktemp -d)"
-  if [ "$force" != force ] && [ -n "${GH_REPO:-}" ] \
-     && gh release download "$CACHE_TAG" -D "$tmp" >/dev/null 2>&1 && find "$tmp" -type f | grep -q .; then
-    log "Using the app cached in the private repo."
-    verify_app "$tmp" || die "The cached app failed the signature check. Nothing was installed."
+  if [ "$force" != force ] && private_copy "$tmp"; then
+    log "Using the app held in the private repo."
+    verify_app "$tmp" || die "The private copy failed the signature check. Nothing was installed."
   else
     rm -rf "$tmp"; tmp="$(mktemp -d)"
     if download_app "$tmp"; then
       verify_app "$tmp" || die "The downloaded app failed the signature check. Nothing was cached or installed."
       upload_cache "$tmp"
     else
-      # A copy uploaded by hand to the cache release still works when every download is refused.
       rm -rf "$tmp"; tmp="$(mktemp -d)"
-      [ -n "${GH_REPO:-}" ] && gh release download "$CACHE_TAG" -D "$tmp" >/dev/null 2>&1 && find "$tmp" -type f | grep -q . \
-        || die "Could not download the app. Upload its APK or XAPK to the '$CACHE_TAG' release of the private repo."
-      warn "Download refused; using the copy in the private repo."
-      verify_app "$tmp" || die "The cached app failed the signature check. Nothing was installed."
+      private_copy "$tmp" || die "Could not download the app. Add it to the private repo as app/target.apk."
+      warn "Download refused; using the private copy."
+      verify_app "$tmp" || die "The private copy failed the signature check. Nothing was installed."
     fi
   fi
   if [ "$what" != warm ]; then
