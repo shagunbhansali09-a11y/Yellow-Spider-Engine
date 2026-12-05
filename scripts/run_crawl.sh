@@ -276,6 +276,18 @@ setup_crawler
 set_accessibility "$CRAWLER_SERVICE" 0
 if has_hook profile_prepare; then profile_prepare; fi
 relaunch_target
+# Test runs also record how the app looks on its own for a minute (private diagnostics only).
+if [ "$CRAWL_MODE" = test ]; then
+  mkdir -p "$LOG_DIR/frames" "$LOG_DIR/launch"
+  for i in 1 2 3 4; do
+    ADB_TIMEOUT=20 adbs exec-out screencap -p > "$LOG_DIR/frames/0_launch$i.png" 2>/dev/null || true
+    sleep 15
+  done
+  ADB_TIMEOUT=30 adbs shell uiautomator dump /sdcard/launch.xml >/dev/null 2>&1 \
+    && ADB_TIMEOUT=30 adbs pull /sdcard/launch.xml "$LOG_DIR/launch/window.xml" >/dev/null 2>&1 || true
+  ADB_TIMEOUT=30 adbs logcat -d > "$LOG_DIR/launch/logcat.txt" 2>/dev/null || true
+  ashell pidof "$TARGET_PKG" > "$LOG_DIR/launch/pid.txt"
+fi
 comp="$(focused_component)"
 log "Foreground: ${comp:-unknown}"
 if logged_out_by_activity "$comp"; then logout_fail "login activity $comp is showing"; fi
