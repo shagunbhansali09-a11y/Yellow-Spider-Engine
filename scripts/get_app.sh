@@ -58,7 +58,7 @@ print(pick[0] if pick else "")' || true)"
 }
 
 download_app() {
-  local out="$1" src
+  local out="$1" src alog
   mkdir -p "$out"
   if [ -n "${APKEEP_EMAIL:-}" ] && [ -n "${APKEEP_AAS_TOKEN:-}" ] && ensure_apkeep; then
     log "Downloading the app from Google Play..."
@@ -67,8 +67,13 @@ download_app() {
   if ! find "$out" -type f | grep -q . && ensure_apkeep; then
     log "Downloading the app from APKPure..."
     for src in apk-pure; do
-      apkeep -a "$TARGET_PKG" -d "$src" "$out" >/dev/null 2>&1 && break
-      sleep 5
+      alog="$(mktemp)"
+      apkeep -a "$TARGET_PKG" -d "$src" "$out" >"$alog" 2>&1
+      if ! find "$out" -type f | grep -q .; then
+        log "$(apkeep --version 2>&1 | head -1) said:"
+        sed "s/${TARGET_PKG//./\\.}/<app>/g" "$alog" | tr '\r' '\n' | tail -15
+      fi
+      rm -f "$alog"
     done
   fi
   if ! find "$out" -type f | grep -q . && [ -n "${TARGET_APK_URL:-}" ]; then
