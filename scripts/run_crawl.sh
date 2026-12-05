@@ -303,6 +303,13 @@ ALL_PULLED=()
 FAILED=()
 deadline=$(( $(date +%s) + CRAWL_TIMEOUT_MIN * 60 ))
 
+# Test runs keep a picture of the screen at every check (private diagnostics only).
+save_frame() {
+  [ "$CRAWL_MODE" = test ] || return 0
+  mkdir -p "$LOG_DIR/frames"
+  ADB_TIMEOUT=20 adbs exec-out screencap -p > "$LOG_DIR/frames/$(date +%H%M%S)_$1.png" 2>/dev/null || true
+}
+
 screen_hash() { ADB_TIMEOUT=20 adbs exec-out screencap 2>/dev/null | md5sum | cut -c1-12; }
 
 save_diag() {
@@ -326,6 +333,7 @@ watch_batch() {
   while :; do
     sleep "$POLL_SEC"
     now=$(date +%s)
+    save_frame "b$idx"
     if ! emulator_online; then BATCH_STATUS="dead"; return 0; fi
     state="$(device_csv_state)"
     if [ "$state" != "$last_state" ]; then last_state="$state"; last_change=$now; fi
@@ -386,6 +394,7 @@ collect_batch() {
   pull_csvs "$state"
   for f in "${PULLED[@]}"; do
     out="${f%.csv}_b${idx}.csv"; mv "$f" "$out"; ALL_PULLED+=("$out")
+    mkdir -p "$LOG_DIR/csv"; cp "$out" "$LOG_DIR/csv/" 2>/dev/null || true
     python3 "$REPO_ROOT/scripts/crawl_merge.py" pids "$out" >> "$DONE_FILE"
     log "Batch $idx: $(( $(wc -l < "$out") - 1 )) rows."
     if [ "$UPLOAD" = 1 ] && [ "${CRAWLER_APP_UPLOADS:-0}" != 1 ]; then
