@@ -169,9 +169,17 @@ app() {
     verify_app "$tmp" || die "The cached app failed the signature check. Nothing was installed."
   else
     rm -rf "$tmp"; tmp="$(mktemp -d)"
-    download_app "$tmp" || die "Could not download the app (APKPure/Google Play failed). Set TARGET_APK_URL to a direct link, or add APKEEP_EMAIL + APKEEP_AAS_TOKEN."
-    verify_app "$tmp" || die "The downloaded app failed the signature check. Nothing was cached or installed."
-    upload_cache "$tmp"
+    if download_app "$tmp"; then
+      verify_app "$tmp" || die "The downloaded app failed the signature check. Nothing was cached or installed."
+      upload_cache "$tmp"
+    else
+      # A copy uploaded by hand to the cache release still works when every download is refused.
+      rm -rf "$tmp"; tmp="$(mktemp -d)"
+      [ -n "${GH_REPO:-}" ] && gh release download "$CACHE_TAG" -D "$tmp" >/dev/null 2>&1 && find "$tmp" -type f | grep -q . \
+        || die "Could not download the app. Upload its APK or XAPK to the '$CACHE_TAG' release of the private repo."
+      warn "Download refused; using the copy in the private repo."
+      verify_app "$tmp" || die "The cached app failed the signature check. Nothing was installed."
+    fi
   fi
   if [ "$what" != warm ]; then
     mkdir -p "$APK_DIR"
