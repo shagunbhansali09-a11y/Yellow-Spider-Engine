@@ -218,6 +218,26 @@ relaunch_target() {
   sleep 2
   launch_target
   sleep "$LAUNCH_WAIT_SEC"
+  skip_login_if_offered
+}
+
+# The app opens on a sign-in page until it is dismissed once; browsing needs no account.
+SKIP_LOGIN_TEXT="${SKIP_LOGIN_TEXT:-Skip login}"
+skip_login_if_offered() {
+  local xy dump="$STATE_DIR/skip_dump.xml" try
+  for try in 1 2 3; do
+    rm -f "$dump"
+    ADB_TIMEOUT=30 adbs shell uiautomator dump /sdcard/skip.xml >/dev/null 2>&1 \
+      && ADB_TIMEOUT=30 adbs pull /sdcard/skip.xml "$dump" >/dev/null 2>&1
+    adbs shell rm -f /sdcard/skip.xml >/dev/null 2>&1 || true
+    [ -s "$dump" ] || { sleep 3; continue; }
+    xy="$(python3 "$REPO_ROOT/scripts/crawler_prefs.py" tap-target "$dump" "$SKIP_LOGIN_TEXT" 2>/dev/null)" || return 0
+    log "Sign-in page showing; choosing to continue without an account."
+    # shellcheck disable=SC2086
+    adbs shell input tap $xy
+    sleep "$LAUNCH_WAIT_SEC"
+  done
+  warn "The sign-in page is still showing."
 }
 
 # ------------------------------------------------------------------ crawl trigger
