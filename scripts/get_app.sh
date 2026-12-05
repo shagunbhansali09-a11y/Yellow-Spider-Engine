@@ -9,6 +9,7 @@
 # The app is downloaded with apkeep (Google Play when APKEEP_EMAIL + APKEEP_AAS_TOKEN are set,
 # otherwise APKPure), or from TARGET_APK_URL. The result is cached as the "target-app" release of
 # the PRIVATE repo, so a run downloads it from the source once, not once per machine.
+# Downloaded and cached copies alike must pass a signing-certificate check before use.
 set -uo pipefail
 # shellcheck source=scripts/_common.sh
 source "$(dirname "$0")/_common.sh"
@@ -71,7 +72,7 @@ download_app() {
     log "Downloading the app from APKPure..."
     for src in apk-pure; do
       alog="$(mktemp)"
-      apkeep -a "$TARGET_PKG" -d "$src" "$out" >"$alog" 2>&1
+      apkeep -a "$TARGET_PKG" -d "$src" -o acknowledge_dangers=true "$out" >"$alog" 2>&1
       if ! find "$out" -type f | grep -q .; then
         log "$(apkeep --version 2>&1 | head -1) said:"
         sed "s/${TARGET_PKG//./\\.}/<app>/g" "$alog" | tr '\r' '\n' | tail -15
@@ -83,6 +84,51 @@ download_app() {
     fetch_apks "$TARGET_APK_URL" "$out" "target"
   fi
   find "$out" -type f | grep -q . || return 1
+}
+
+# The only signing certificate the app may carry (SHA-256), taken from the developer's own
+# published app links. It is kept in the private repo as target_cert.sha256.
+expected_cert() {
+  local c="${TARGET_CERT_SHA256:-}"
+  [ -n "$c" ] || c="$(gh api "repos/${GH_REPO:-}/contents/target_cert.sha256" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)"
+  c="$(printf '%s' "$c" | tr -d ': \r\n\t' | tr 'A-F' 'a-f')"
+  [[ "$c" =~ ^[0-9a-f]{64}$ ]] && printf '%s' "$c"
+}
+
+find_apksigner() {
+  command -v apksigner 2>/dev/null && return 0
+  find "${ANDROID_HOME:-/nonexistent}/build-tools" /usr/local/lib/android/sdk/build-tools \
+    -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -1 | grep .
+}
+
+# Reduce a download to plain APK files, then require every one of them to be intact and signed
+# by the expected certificate. A repackaged or altered APK cannot pass. Anything that cannot be
+# checked is rejected.
+verify_app() {
+  local dir="$1" want signer clean f out got n=0
+  want="$(expected_cert)" || { warn "No valid expected certificate (target_cert.sha256)."; return 1; }
+  signer="$(find_apksigner)" || { warn "apksigner not found; cannot check the app."; return 1; }
+  clean="$(mktemp -d)"
+  for f in "$dir"/*; do
+    [ -f "$f" ] || continue
+    case "${f,,}" in
+      *.apk) cp "$f" "$clean/" ;;
+      *.xapk|*.apkm|*.apks|*.zip) unzip -o -j -q -C "$f" '*.apk' -d "$clean" || { warn "Could not unpack the app bundle."; return 1; } ;;
+      *) warn "Unexpected file in the download."; return 1 ;;
+    esac
+  done
+  for f in "$clean"/*; do
+    [ -f "$f" ] || continue
+    out="$("$signer" verify --print-certs "$f" 2>/dev/null)" || { warn "An APK has a broken or missing signature."; return 1; }
+    got="$(grep -i 'certificate SHA-256 digest' <<< "$out" | grep -vi 'source stamp' | awk '{print tolower($NF)}' | sort -u)"
+    [ "$got" = "$want" ] || { warn "An APK is signed by an unexpected certificate: ${got:-none}"; return 1; }
+    n=$((n + 1))
+  done
+  [ "$n" -gt 0 ] || { warn "No APK files in the download."; return 1; }
+  rm -f "$dir"/*
+  mv "$clean"/* "$dir"/
+  rmdir "$clean"
+  log "Signature check passed for all $n APK file(s)."
 }
 
 upload_cache() {
@@ -105,9 +151,11 @@ app() {
   if [ "$force" != force ] && [ -n "${GH_REPO:-}" ] \
      && gh release download "$CACHE_TAG" -D "$tmp" >/dev/null 2>&1 && find "$tmp" -type f | grep -q .; then
     log "Using the app cached in the private repo."
+    verify_app "$tmp" || die "The cached app failed the signature check. Nothing was installed."
   else
     rm -rf "$tmp"; tmp="$(mktemp -d)"
     download_app "$tmp" || die "Could not download the app (APKPure/Google Play failed). Set TARGET_APK_URL to a direct link, or add APKEEP_EMAIL + APKEEP_AAS_TOKEN."
+    verify_app "$tmp" || die "The downloaded app failed the signature check. Nothing was cached or installed."
     upload_cache "$tmp"
   fi
   if [ "$what" != warm ]; then
