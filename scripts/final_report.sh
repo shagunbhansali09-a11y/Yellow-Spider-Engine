@@ -19,6 +19,11 @@ for f in "$dl"/missing-"$key"-* "$dl"/claim-"$key"-*; do
   [ -f "$f" ] && gh release delete-asset runs "$(basename "$f")" -y > /dev/null 2>&1
 done
 rm -rf "$dl"
+total="$(grep -c . ".state/list_${CRAWL_MODE:-full}.txt" 2>/dev/null || true)"
+if [ "${total:-0}" -gt 0 ] && [ "${left:-0}" -ge "${total:-0}" ]; then
+  echo "::error::Nothing was crawled (${left} of ${total} items left). See the private diagnostics."
+  exit 1
+fi
 if [ "${left:-0}" -gt 0 ]; then
   echo "::warning::${left} PID(s) could not be crawled even by the rescue machine (details in the private diagnostics)."
 else

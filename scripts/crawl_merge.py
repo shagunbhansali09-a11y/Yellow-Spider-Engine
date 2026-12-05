@@ -58,7 +58,8 @@ def csv_keys(path):
         prid = re.search(r"\d+", r[prid_col]) if prid_col is not None and len(r) > prid_col else None
         if pin and prid:
             keys.append(f"{pin.group(0)}:{prid.group(0)}")
-        elif pin:
+        elif pin and not any("switch failed" in c.lower() for c in r):
+            # A failed location switch is not an answer: those items stay "still to crawl".
             keys.append(f"{pin.group(0)}:*")
     return keys
 
