@@ -38,7 +38,7 @@ import json, sys
 try: assets = json.load(sys.stdin).get("assets", [])
 except Exception: assets = []
 names = [(a["name"], a["browser_download_url"]) for a in assets]
-pick = [u for n, u in names if "x86_64" in n and "linux" in n and "musl" not in n] or [u for n, u in names if "x86_64" in n and "linux" in n]
+pick = [u for n, u in names if "x86_64-unknown-linux" in n and not n.endswith((".sig", ".asc", ".sha256"))]
 print(pick[0] if pick else "")' || true)"
   if [ -n "$url" ] && curl -fsSL -o "$tmp/dl" "$url"; then
     case "$url" in
@@ -49,6 +49,9 @@ print(pick[0] if pick else "")' || true)"
     f="$(find "$tmp" -type f -name apkeep | head -1)"
     [ -n "$f" ] && install -m 755 "$f" "$bin/apkeep"
   fi
+  # A download that cannot run here counts as no download.
+  apkeep --version >/dev/null 2>&1 || rm -f "$bin/apkeep"
+  hash -r
   if ! command -v apkeep >/dev/null 2>&1; then
     log "No prebuilt apkeep found; building it with cargo (slower)..."
     cargo install apkeep --locked --root "$HOME/.local" >/dev/null 2>&1 || true
