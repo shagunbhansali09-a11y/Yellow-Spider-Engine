@@ -25,7 +25,10 @@ runs:
       shell: bash
       run: |
         SDKM=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
+        # "yes" always ends with a broken pipe, which pipefail would count as a failure.
+        set +o pipefail
         yes | "$SDKM" --sdk_root=/opt/android-sdk --licenses > /dev/null
+        set -o pipefail
         "$SDKM" --sdk_root=/opt/android-sdk --install "platform-tools" "emulator" "build-tools;35.0.0" \
           "platforms;android-35" "system-images;android-35;google_apis;x86_64" > /dev/null
     - name: Python dependencies
