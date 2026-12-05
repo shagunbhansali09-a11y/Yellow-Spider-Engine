@@ -8,7 +8,9 @@ source "$(dirname "$0")/_common.sh"
 AVD_ROOT="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
 IMG="${SYSTEM_IMAGE:-system-images;android-35;google_apis;x86_64}"
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
-AVDM="$(command -v avdmanager || true)"
+# avdmanager only sees the system images of the SDK it lives in, so prefer that SDK's own copy.
+AVDM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager"
+[ -x "$AVDM" ] || AVDM="$(command -v avdmanager || true)"
 [ -n "$AVDM" ] || AVDM=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/avdmanager
 [ -x "$AVDM" ] || die "avdmanager not found."
 
