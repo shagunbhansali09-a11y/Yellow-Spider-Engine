@@ -12,6 +12,8 @@ mkdir -p pids .state
 # Private inputs: pids/prids_<mode>.txt (one PRID per line) and pids/pincodes_<mode>.txt (one pincode per line).
 # A work item is one PRID at one pincode ("560001:12345"). The list is grouped by pincode so each
 # machine switches location as rarely as possible.
+gh api "repos/$GH_REPO/contents/pids/pincode_gps.txt" -H "Accept: application/vnd.github.raw" > .state/pincode_gps.txt 2>/dev/null \
+  || : > .state/pincode_gps.txt
 for f in full test; do
   for kind in prids pincodes; do
     gh api "repos/$GH_REPO/contents/pids/${kind}_$f.txt" -H "Accept: application/vnd.github.raw" > ".state/${kind}_$f.txt" 2>/dev/null \

@@ -116,6 +116,21 @@ mc_write_settings() {
   MC_PIN_COUNT="$(grep -c . "$pins" || true)"
 }
 
+# Put the emulator's GPS at the pincode being crawled. Coordinates come from the private
+# repo (pincode_gps.txt: "pincode latitude longitude"). A pincode without an entry is left alone.
+mc_set_gps() {
+  local items="${1:-$STATE_DIR/mc_current_batch.txt}" table="$STATE_DIR/pincode_gps.txt" pin lat lon
+  [ -s "$items" ] || return 0
+  [ -s "$table" ] || table="$PIDS_DIR/pincode_gps.txt"
+  [ -s "$table" ] || return 0
+  pin="$(head -1 "$items" | cut -d: -f1)"
+  read -r lat lon < <(awk -v p="$pin" '$1==p{print $2, $3; exit}' "$table") || return 0
+  [ -n "${lon:-}" ] || return 0
+  adbs shell cmd location set-location-enabled true >/dev/null 2>&1 || true
+  adbs emu geo fix "$lon" "$lat" >/dev/null 2>&1 || warn "Could not set GPS location"
+}
+profile_tick() { mc_set_gps; }
+
 # Called with the crawler's service disabled. Builds the list of work items for this run and
 # writes the first settings (turns off the app's own upload unless CRAWLER_APP_UPLOADS=1,
 # and its daily alarms).
@@ -131,6 +146,8 @@ profile_prepare() {
     "${MERGE_PY[@]}" cross "$PIDS_DIR/prids_$CRAWL_MODE.txt" "$PIDS_DIR/pincodes_$CRAWL_MODE.txt" "$list" > /dev/null
   fi
   [ -s "$list" ] || die "Nothing to crawl. Add PRIDs and pincodes to pids/prids_$CRAWL_MODE.txt and pids/pincodes_$CRAWL_MODE.txt (one per line)."
+  cp "$list" "$STATE_DIR/mc_current_batch.txt"
+  mc_set_gps
   mc_write_settings "$list"
   log "Crawler settings written: $MC_PID_COUNT items over $MC_PIN_COUNT pincode(s) ($CRAWL_MODE), app upload $([ "${CRAWLER_APP_UPLOADS:-0}" = 1 ] && echo ON || echo OFF), daily alarms OFF."
 }
@@ -187,5 +204,7 @@ profile_set_run_list() {
   set_accessibility "$CRAWLER_SERVICE" 0
   adbs shell am force-stop "$CRAWLER_PACKAGE" >/dev/null 2>&1 || true
   mc_write_settings "$list"
+  cp "$list" "$STATE_DIR/mc_current_batch.txt"
+  mc_set_gps
   relaunch_target
 }

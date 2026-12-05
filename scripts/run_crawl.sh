@@ -300,6 +300,7 @@ relaunch_target
 if [ "$CRAWL_MODE" = test ]; then
   mkdir -p "$LOG_DIR/frames" "$LOG_DIR/launch"
   for i in 1 2 3 4; do
+    if has_hook profile_tick; then profile_tick; fi
     ADB_TIMEOUT=20 adbs exec-out screencap -p > "$LOG_DIR/frames/0_launch$i.png" 2>/dev/null || true
     sleep 15
   done
@@ -307,6 +308,7 @@ if [ "$CRAWL_MODE" = test ]; then
     && ADB_TIMEOUT=30 adbs pull /sdcard/launch.xml "$LOG_DIR/launch/window.xml" >/dev/null 2>&1 || true
   ADB_TIMEOUT=30 adbs logcat -d > "$LOG_DIR/launch/logcat.txt" 2>/dev/null || true
   ashell pidof "$TARGET_PKG" > "$LOG_DIR/launch/pid.txt"
+  ashell dumpsys location > "$LOG_DIR/launch/location.txt"
 fi
 comp="$(focused_component)"
 log "Foreground: ${comp:-unknown}"
@@ -366,6 +368,7 @@ watch_batch() {
     sleep "$POLL_SEC"
     now=$(date +%s)
     save_frame "b$idx"
+    if has_hook profile_tick; then profile_tick; fi
     if ! emulator_online; then BATCH_STATUS="dead"; return 0; fi
     state="$(device_csv_state)"
     if [ "$state" != "$last_state" ]; then last_state="$state"; last_change=$now; fi
