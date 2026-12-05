@@ -80,6 +80,21 @@ download_app() {
       rm -f "$alog"
     done
   fi
+  # APKPure's own direct links, for when apkeep comes back empty-handed. Same signature check.
+  local kind code dl
+  for kind in XAPK APK; do
+    find "$out" -type f | grep -q . && break
+    dl="$(mktemp)"
+    code="$(curl -sSL --connect-timeout 30 --max-time 900 -o "$dl" -w '%{http_code}' \
+      "https://d.apkpure.com/b/$kind/$TARGET_PKG?version=latest" 2>/dev/null)"
+    if [ "$code" = 200 ] && unzip -Z1 "$dl" >/dev/null 2>&1; then
+      if unzip -Z1 "$dl" | grep -qx 'AndroidManifest.xml'; then mv "$dl" "$out/app.apk"; else mv "$dl" "$out/app.xapk"; fi
+      log "Got the app from the direct $kind link."
+    else
+      log "Direct $kind link: HTTP $code, no usable file."
+      rm -f "$dl"
+    fi
+  done
   if ! find "$out" -type f | grep -q . && [ -n "${TARGET_APK_URL:-}" ]; then
     fetch_apks "$TARGET_APK_URL" "$out" "target"
   fi
