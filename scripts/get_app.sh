@@ -112,8 +112,11 @@ expected_cert() {
 
 find_apksigner() {
   command -v apksigner 2>/dev/null && return 0
-  find "${ANDROID_HOME:-/nonexistent}/build-tools" /usr/local/lib/android/sdk/build-tools \
-    -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -1 | grep .
+  local found
+  # A missing folder makes find fail, so judge by what it printed, not by its exit code.
+  found="$(find "${ANDROID_HOME:-/nonexistent}/build-tools" /usr/local/lib/android/sdk/build-tools \
+    -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -1)"
+  [ -n "$found" ] && printf '%s\n' "$found"
 }
 
 # Reduce a download to plain APK files, then require every one of them to be intact and signed
