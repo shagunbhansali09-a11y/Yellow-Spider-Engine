@@ -42,6 +42,7 @@ for attempt in 1 2 3 4; do
   timeout 120 ./scripts/stop_emulator.sh || true
   pkill -9 -f qemu-system || true; sleep 3; adb kill-server > /dev/null 2>&1 || true
 done
+[ "$mode" = test ] && { timeout 400 ./scripts/probe_pages.sh || true; }
 # Make sure the latest "still to crawl" list reaches the private repo.
 [ -f output/missing.txt ] && [ -n "${CRAWL_PROGRESS_HOOK:-}" ] && "$CRAWL_PROGRESS_HOOK" output/missing.txt
 left="$(grep -c . output/missing.txt 2>/dev/null || true)"; left="${left:-0}"
