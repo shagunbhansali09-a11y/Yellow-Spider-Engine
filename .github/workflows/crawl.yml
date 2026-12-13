@@ -90,8 +90,15 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           start="$(date -u -d "@$(TZ=Asia/Kolkata date -d "$(TZ=Asia/Kolkata date +%F) 00:00" +%s)" +%Y-%m-%dT%H:%M:%SZ)"
-          done_today="$(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
-            --jq '[.workflow_runs[] | select(.id != ${{ github.run_id }} and .display_title == "Daily crawl")] | length')"
+          ids="$(gh api "repos/${{ github.repository }}/actions/workflows/crawl.yml/runs?status=success&created=>=${start}&per_page=30" \
+            --jq '.workflow_runs[] | select(.id != ${{ github.run_id }} and .display_title == "Daily crawl") | .id')"
+          # A run that skipped itself also ends "success". Only one whose last job (rescue2) ran counts.
+          done_today=0
+          for id in $ids; do
+            n="$(gh api "repos/${{ github.repository }}/actions/runs/${id}/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "rescue2" and .conclusion == "success")] | length')"
+            done_today=$((done_today + n))
+          done
           if [ "${done_today:-0}" -gt 0 ]; then
             echo "Today's crawl already succeeded; skipping."; echo "run=false" >> "$GITHUB_OUTPUT"
           else
