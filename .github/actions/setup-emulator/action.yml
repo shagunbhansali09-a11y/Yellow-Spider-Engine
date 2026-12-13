@@ -60,6 +60,12 @@ runs:
       if: inputs.ts-exit != ''
       shell: bash
       run: |
-        c="$(curl -s --max-time 60 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2 || true)"
+        # The lookup itself can fail for a moment just after joining, so try a few times.
+        c=""
+        for try in 1 2 3 4 5; do
+          c="$(curl -s --max-time 30 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2 || true)"
+          [ "$c" = "IN" ] && break
+          [ "$try" = 5 ] || sleep 15
+        done
         echo "Connection country: ${c:-unknown}"
         [ "$c" = "IN" ] || { echo "::error::Traffic is not going through an Indian connection. Is the exit node awake and approved?"; exit 1; }
