@@ -5,6 +5,8 @@ name: HTTP crawl
 # Indian connection. Results go to a daily CSV in a release of the PRIVATE repo.
 
 on:
+  schedule:
+    - cron: "30 1 * * *"   # 07:00 IST daily
   workflow_dispatch:
     inputs:
       shards:
@@ -16,6 +18,10 @@ on:
       delay:
         description: Mean seconds between requests per job
         default: "3"
+      plan_seeds:
+        description: Pilot mode - crawl a few stores fully, then pick seed pages (set cover) and save seeds.txt to the private repo
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +38,7 @@ jobs:
     steps:
       - id: s
         run: |
-          n="${{ inputs.shards }}"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 12 ] || { echo "::error::shards must be 1-12"; exit 1; }
+          n="${{ inputs.shards || 8 }}"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 12 ] || { echo "::error::shards must be 1-12"; exit 1; }
           echo "list=$(seq 1 "$n" | jq -sc .)" >> "$GITHUB_OUTPUT"
 
   crawl:
@@ -63,8 +69,19 @@ jobs:
         run: |
           mkdir -p .state output
           for f in stores.txt prids.txt; do gh api "repos/$GH_REPO/contents/pids/http/$f" -H "Accept: application/vnd.github.raw" > ".state/$f"; done
+      - name: Get seed pages (private, optional)
+        run: |
+          gh api "repos/$GH_REPO/contents/pids/http/seeds.txt" -H "Accept: application/vnd.github.raw" > .state/seeds.txt 2>/dev/null || : > .state/seeds.txt
+          if [ -s .state/seeds.txt ] && [ "${{ inputs.plan_seeds }}" != "true" ]; then echo "SEEDARG=--seeds .state/seeds.txt" >> "$GITHUB_ENV"; fi
+          if [ "${{ inputs.plan_seeds }}" = "true" ]; then echo "COVARG=--exhaustive --coverage output/coverage-${{ matrix.shard }}.jsonl" >> "$GITHUB_ENV"; fi
       - name: Crawl
-        run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards }} --limit-stores ${{ inputs.limit_stores }} --delay ${{ inputs.delay }}
+        run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards || 8 }} --limit-stores ${{ inputs.limit_stores || 0 }} --delay ${{ inputs.delay || 3 }} $SEEDARG $COVARG
+      - name: Pick seed pages (pilot only, first job)
+        if: inputs.plan_seeds && matrix.shard == 1
+        run: |
+          python3 scripts/plan_seeds.py .state/prids.txt output/coverage-1.jsonl output/seeds.txt
+          sha="$(gh api "repos/$GH_REPO/contents/pids/http/seeds.txt" --jq .sha 2>/dev/null || true)"
+          gh api -X PUT "repos/$GH_REPO/contents/pids/http/seeds.txt" -f message="Seed pages from pilot (set cover)" -f content="$(base64 -w0 output/seeds.txt)" ${sha:+-f sha="$sha"} > /dev/null
       - name: Leave the exit node
         if: always()
         run: command -v tailscale > /dev/null && sudo timeout 60 tailscale set --exit-node= || true

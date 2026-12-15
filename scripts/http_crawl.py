@@ -65,11 +65,14 @@ def main():
     ap.add_argument("--stores", required=True)
     ap.add_argument("--prids", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--seeds", help="optional file of seed PRIDs in fetch order (from plan_seeds.py); any PRIDs, any brand")
+    ap.add_argument("--exhaustive", action="store_true", help="fetch every seed even if already seen (for the planning pilot)")
+    ap.add_argument("--coverage", help="append one JSON line per page: store, seed, product ids listed (for plan_seeds.py)")
     ap.add_argument("--shard", type=int, default=1)
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit-stores", type=int, default=0)
     ap.add_argument("--delay", type=float, default=3.0, help="mean seconds between requests (jitter 0.5x-1.5x)")
-    ap.add_argument("--keep-all-brands", action="store_true", help="keep non-Saffola rows too")
+    ap.add_argument("--keep-all-brands", action="store_true", help="also keep products that are not in the PRID list (any brand)")
     a = ap.parse_args()
 
     stores = [l.split() for l in read_list(a.stores)]
@@ -77,7 +80,8 @@ def main():
     if a.limit_stores:
         stores = stores[:a.limit_stores]
     wanted = set(read_list(a.prids))
-    seeds = read_list(a.prids)
+    seeds = (read_list(a.seeds) if a.seeds else []) + read_list(a.prids)
+    cov = open(a.coverage, "a", encoding="utf-8") if a.coverage else None
     sess = requests.Session()
     stats = {"req": 0, "bytes": 0, "blocked": 0, "stores": 0, "rows": 0, "missing": 0}
     consecutive_fail = 0
@@ -88,7 +92,9 @@ def main():
             seen, rows = set(), []
             try:
                 for seed in seeds:
-                    if seed in seen:
+                    if not a.exhaustive and not wanted - seen:
+                        break  # every PRID on the list was seen at this store
+                    if seed in seen and not a.exhaustive:
                         continue
                     time.sleep(a.delay * random.uniform(0.5, 1.5))
                     html = fetch(sess, seed, lat, lon, stats)
@@ -97,11 +103,13 @@ def main():
                     own = next((m for (m, p) in items if p == seed), None)
                     if own is None:
                         own = max({m for m, _ in items} or {""}, key=lambda m: sum(1 for k in items if k[0] == m))
+                    if cov:
+                        cov.write(json.dumps({"store": sid, "seed": seed, "pids": sorted({p for (m, p) in items if m == own})}) + "\n")
                     for (m, p), d in items.items():
                         if m == own:
                             seen.add(p)
                         brand = str(d.get("brand", ""))
-                        if p not in wanted and not a.keep_all_brands and "saffola" not in brand.lower():
+                        if p not in wanted and not a.keep_all_brands:
                             continue
                         now = datetime.now(IST)
                         rows.append({"date": now.strftime("%Y-%m-%d"), "time": now.strftime("%H:%M:%S"),
