@@ -9,10 +9,10 @@ def parse_users(s):
     """'919111:Asha, 919222:Ravi, 919333' -> {'919111': 'Asha', '919222': 'Ravi', '919333': ''}"""
     out = {}
     for part in (s or "").split(","):
-        num, _, name = part.partition(":")
-        num = re.sub(r"\D", "", num)
+        bits = part.split(":")
+        num = re.sub(r"\D", "", bits[0])
         if num:
-            out[num] = name.strip()
+            out[num] = bits[1].strip() if len(bits) > 1 else ""
     return out
 
 
