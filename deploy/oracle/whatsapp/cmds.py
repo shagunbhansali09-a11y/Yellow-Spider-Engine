@@ -35,6 +35,6 @@ def command(text):
     if m := IST_TIME.match(t):
         hhmm = parse_time(m.group(1), m.group(2), m.group(3))
         return ("schedule", {"time": hhmm, "spec": m.group(4).strip()}) if hhmm else ("badtime", {})
-    if m := re.match(r"^(?:crawl|run)\s+(.+)$", t, re.I | re.S):
+    if m := re.match(r"^(?:crawl|check|run)\s+(.+)$", t, re.I | re.S):
         return "crawl", {"spec": m.group(1)}
     return None

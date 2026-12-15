@@ -32,7 +32,7 @@ def summary(path, city_of):
             store_sum[r["location_id"]] += p; store_n[r["location_id"]] += 1
     if not n:
         return "No rows."
-    lines = [f"📊 *Summary* · {len(stores)} stores, {n} listings",
+    lines = [f"📊 *Summary* · {len(stores)} store{"s" if len(stores) != 1 else ""}, {n} listing{"s" if n != 1 else ""}",
              f"✅ In stock: {100 * ok / n:.0f}% ({ok}/{n})"]
     if prices:
         lines.append(f"💰 Avg price: ₹{statistics.fmean(prices):.0f} (median ₹{statistics.median(prices):.0f})")
@@ -140,13 +140,13 @@ PRODUCT_SEGMENTS = {  # one short segment per product, shown in the configured o
 
 
 def audit_lines(res, metrics=DEFAULT_METRICS, top=3, name_len=34):
-    """Done-message body: an overall line, then the `top` least consistent products with the configured segments and the stores that differ."""
+    """Done-message body: an overall line, then the top N least consistent products with the configured segments and the stores that differ."""
     names = [m.strip() for m in metrics.split(",") if m.strip()]
     ps = res["products"]
     if not ps: return ["No listings found in this run."]
     lines = []
     if "overall" in names:
-        lines.append(f"📍 {res['stores']} stores · {len(ps)} product{'s' if len(ps) != 1 else ''} · {res['overall']:.0f}% of listings at their most common price")
+        lines.append(f"📍 {res['stores']} store{'' if res['stores'] == 1 else 's'} · {len(ps)} product{'s' if len(ps) != 1 else ''} · {res['overall']:.0f}% of listings at their most common price")
     segs = [m for m in names if m in PRODUCT_SEGMENTS]
     for p in ps[:top]:
         nm = p["name"] if len(p["name"]) <= name_len else p["name"][:name_len - 1] + "…"
@@ -160,7 +160,7 @@ def audit_lines(res, metrics=DEFAULT_METRICS, top=3, name_len=34):
 
 
 def target_line(path, target, ids=None):
-    """Share of in-stock listings priced exactly at `target` (₹), as one Done-summary line. None when nothing is in stock."""
+    """Share of in-stock listings priced exactly at the target (₹), as one Done-summary line. None when nothing is in stock."""
     n = hit = 0
     for r in read_rows(path, ids):
         if in_stock(r):
