@@ -197,16 +197,25 @@ def progress_text():
     return f"🏃 *Running* `{j['jid']}`\n" + voice.progress_text(d, n, el, left)
 
 
+STEP = int(E("WA_PROGRESS_STEP", "10"))  # progress ping every N percent
+
+
+def next_mark(pct, sent, step=STEP):
+    """Highest not-yet-announced multiple of step (below 100) that pct has reached, else None. Skipped marks count as announced."""
+    hit = [m for m in range(step, 100, step) if pct >= m and m not in sent]
+    sent.update(hit)
+    return hit[-1] if hit else None
+
+
 def ticker(job, stop):
-    """Sparse progress pings (25/50/75%) for bigger runs. WhatsApp can't edit sent messages, so we post few, not many."""
+    """Progress pings every 10% for bigger runs (one message per step; WhatsApp can't edit sent messages, so a fast jump posts only the latest)."""
     if job["n"] < 8:
         return
     sent = set(); t0 = time.time()
     while not stop.wait(30):
         d = done_count(job["jid"]); pct = 100 * d // job["n"]
-        hit = [m for m in (25, 50, 75) if pct >= m and m not in sent]
-        if hit:
-            sent.update(hit); el = time.time() - t0
+        if next_mark(pct, sent) is not None:
+            el = time.time() - t0
             send(job["sender"], "🕷️ " + voice.progress_text(d, job["n"], el, el / d * (job["n"] - d) if d else 0))
 
 

@@ -299,6 +299,12 @@ class Voice(unittest.TestCase):
         self.assertEqual(voice.suggest("6JWRCWRV+HR4 pune", ["pune"]), [])
         self.assertEqual(voice.apply_fixes("Mumbi pune", [("mumbi", "mumbai")]), "mumbai pune")
 
+    def test_progress_every_ten_percent(self):
+        sent = set()
+        self.assertIsNone(bot.next_mark(9, sent)); self.assertEqual(bot.next_mark(10, sent), 10); self.assertIsNone(bot.next_mark(19, sent))
+        self.assertEqual(bot.next_mark(34, sent), 30); self.assertIsNone(bot.next_mark(34, sent))  # jumped 20 and 30: only the latest is posted
+        self.assertEqual(bot.next_mark(99, sent), 90); self.assertIsNone(bot.next_mark(100, sent))  # 100% is the Done message
+
     def test_cmds_shortcuts(self):
         for t, n in (("hi", "menu"), ("Again", "again"), ("⭐", "fav"), ("favs", "favs"), ("last results", "last")):
             self.assertEqual(cmds.command(t)[0], n)
