@@ -29,7 +29,17 @@ Meta's 24 h window, which are free. Uses the official Cloud API only.
 Note: with the test number, messaging works only to numbers you added in step 2.
 
 
-## Commands (all plain rules, no AI at runtime)
+## Client experience (all plain rules, no AI at runtime)
+- `hi` opens a tap menu (new crawl, pick a city, run last again, favourites, last results, schedules). Cities and quick picks are WhatsApp lists, so nothing to remember.
+- Every typed or tapped crawl gets a confirm card: stores, products, ETA, [Start] [Edit] [Cancel]. Scheduled runs skip it (`WA_CONFIRM=0` turns it off).
+- Typos get a did-you-mean (`difflib`): "Did you mean *Pune*?" [Yes] [No].
+- Progress: WhatsApp can't edit sent messages, so runs of 8+ stores post a bar every 10% (`▓▓▓▓▓░░░░░ 50%`, `WA_PROGRESS_STEP` to change); `progress` shows it any time.
+- Built for brands auditing their own price presence on Blinkit. Done is a per-product price-consistency snapshot: most common price and its share of listings, range, plus OOS / not-listed counts, and the stores that differ. `WA_METRICS` picks and orders the segments (`overall,price,range,mrp,below_mrp,discount,differs,oos,notlisted`); `WA_TOP_PRODUCTS` (3) sets how many products show (least consistent first).
+- Two CSVs arrive as WhatsApp documents: `...-stores.csv` (one row per store x product: live price, MRP, discount %, stock, most common price, difference; stores that differ first) and `...-products.csv` (one row per product). Add `xlsx` for Excel.
+- `again` repeats your last crawl, `⭐` saves it, `favs` lists favourites, `fav 2` runs one. Replying *again* to any old result re-runs that result.
+- Clients: `WA_ALLOWED=919111111111:Asha:Saffola,919222222222:Ravi`. Names are used in greetings (falls back to the WhatsApp profile name). The optional third field is a default brand: it is added to every crawl that same client starts (`again`, favourites and schedules too) unless they type `brand X` or `all brands`.
+
+## Commands
 Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in stock xlsx`.
 
 | Kind | Examples |

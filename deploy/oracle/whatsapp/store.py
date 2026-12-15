@@ -2,7 +2,7 @@
 import json, os, threading
 
 _lock = threading.Lock()
-EMPTY = {"groups": {}, "schedules": [], "next": 1}
+EMPTY = {"groups": {}, "schedules": [], "next": 1, "last": {}, "favs": {}, "msgspec": {}}
 
 
 class Store:
@@ -23,6 +23,13 @@ class Store:
             with open(tmp, "w") as f:
                 json.dump(self.d, f, indent=1)
             os.replace(tmp, self.path)
+
+    def remember_msg(self, wamid, spec, cap=200):
+        """Map a sent message id to the request behind it, so replying 'again' to an old result re-runs it."""
+        if not wamid: return
+        m = self.d["msgspec"]; m[wamid] = spec
+        while len(m) > cap: m.pop(next(iter(m)))
+        self.save()
 
     def new_id(self):
         n = self.d["next"]; self.d["next"] = n + 1

@@ -44,6 +44,121 @@ def summary(path, city_of):
     return "\n".join(lines)
 
 
+# ---- brand price audit: how consistent is each product's selling price across stores? ----------------
+from collections import Counter
+
+DEFAULT_METRICS = "overall,price,range,oos,notlisted"  # WA_METRICS: lines/segments of the Done headline, in order
+DIFF_FIELDS = ["status", "store", "location_id", "product_id", "name", "unit", "price", "mrp", "discount_pct", "stock", "common_price", "diff", "diff_pct", "brand"]
+SUM_FIELDS = ["product_id", "name", "unit", "stores_priced", "common_price", "at_common_pct", "min_price", "max_price", "mrp", "below_mrp_pct",
+              "avg_discount_pct", "out_of_stock", "not_listed", "stores_differing"]
+ST_ORDER = {"DIFFERS": 0, "SAME": 1, "OOS": 2, "NOT LISTED": 3}
+
+
+def _mode(vals):
+    """Most common value; ties go to the lower one."""
+    c = Counter(vals)
+    return min(c, key=lambda v: (-c[v], v)) if c else 0.0
+
+
+def audit(path, label_of, store_ids=()):
+    """One pass over a crawl CSV -> dict(products=[...worst consistency first], rows=[...], overall, stores).
+    Per product: most common price and its share of priced listings, min/max, MRP, share below MRP, OOS and not-listed counts.
+    Per store x product row: live price, MRP, discount, stock, difference from the most common price (stores that differ sort first)."""
+    by, seen, stores = {}, set(), set(store_ids)
+    for r in read_rows(path):
+        key = (r["location_id"], r.get("product_id", ""))
+        stores.add(r["location_id"])
+        if key in seen: continue
+        seen.add(key)
+        by.setdefault(r.get("product_id", ""), []).append(r)
+    products, rows = [], []
+    for pid, rs in by.items():
+        priced = [num(r["price"]) for r in rs if in_stock(r)]
+        common = _mode(round(p, 2) for p in priced)
+        mrps = [num(r.get("mrp")) for r in rs if num(r.get("mrp")) > 0]
+        mrp = _mode(mrps)
+        name = next((r["name"].strip() for r in rs if (r.get("name") or "").strip()), f"#{pid}")
+        unit = next((r["unit"].strip() for r in rs if (r.get("unit") or "").strip()), "")
+        listed = {r["location_id"] for r in rs}
+        diff_stores = []
+        prod_rows = []
+        for r in rs:
+            p, m = num(r["price"]), num(r.get("mrp"))
+            x = {"store": label_of.get(r["location_id"], r["location_id"]), "location_id": r["location_id"], "product_id": pid, "name": name, "unit": unit, "price": "", "mrp": f"{m:g}" if m else "",
+                 "discount_pct": "", "stock": "OUT OF STOCK", "common_price": f"{common:g}" if common else "", "diff": "", "diff_pct": "",
+                 "brand": r.get("brand", ""), "status": "OOS"}
+            if in_stock(r):
+                d = p - common
+                x.update(price=f"{p:g}", stock="IN STOCK", diff=f"{d:+.2f}", diff_pct=f"{100 * d / common:+.1f}" if common else "",
+                         discount_pct=f"{100 * (m - p) / m:.1f}" if m > 0 and p <= m else "", status="SAME" if abs(d) < 0.005 else "DIFFERS")
+                if x["status"] == "DIFFERS": diff_stores.append((abs(d), x["store"], p))
+            prod_rows.append(x)
+        nl = [s for s in stores if s not in listed] if store_ids else []
+        for sid in nl:
+            prod_rows.append({"store": label_of.get(sid, sid), "location_id": sid, "product_id": pid, "name": name, "unit": unit, "price": "", "mrp": "", "discount_pct": "",
+                              "stock": "NOT LISTED", "common_price": f"{common:g}" if common else "", "diff": "", "diff_pct": "", "brand": "", "status": "NOT LISTED"})
+        prod_rows.sort(key=lambda x: (ST_ORDER[x["status"]], -abs(num(x["diff"])), x["store"]))
+        at = sum(1 for p in priced if abs(p - common) < 0.005)
+        disc = [100 * (m - p) / m for r in rs if in_stock(r) for p, m in [(num(r["price"]), num(r.get("mrp")))] if m > 0 and p <= m]
+        products.append({"product_id": pid, "name": name, "unit": unit, "n": len(priced), "common": common, "share": 100 * at / len(priced) if priced else 0.0,
+                         "min": min(priced, default=0), "max": max(priced, default=0), "mrp": mrp,
+                         "below_mrp": 100 * sum(1 for r in rs if in_stock(r) and mrp > 0 and num(r["price"]) < mrp) / len(priced) if priced else 0.0,
+                         "avg_disc": sum(disc) / len(disc) if disc else 0.0,
+                         "oos": sum(1 for r in rs if not in_stock(r)), "not_listed": len(nl), "differing": len(diff_stores),
+                         "worst": [(lbl, p) for _, lbl, p in sorted(diff_stores, reverse=True)[:2]]})
+        rows.extend(prod_rows)
+    products.sort(key=lambda p: (p["share"] if p["n"] else 101, p["name"]))
+    order = {p["product_id"]: i for i, p in enumerate(products)}
+    rows.sort(key=lambda x: order[x["product_id"]])  # stable: products worst first, inside each the differing stores first
+    n_priced = sum(p["n"] for p in products)
+    overall = sum(p["share"] * p["n"] for p in products) / n_priced if n_priced else 0.0
+    return {"products": products, "rows": rows, "overall": overall, "stores": len(stores)}
+
+
+def write_audit(res, detail_path, summary_path):
+    with open(detail_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, DIFF_FIELDS, extrasaction="ignore"); w.writeheader(); w.writerows(res["rows"])
+    with open(summary_path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f); w.writerow(SUM_FIELDS)
+        for p in res["products"]:
+            w.writerow([p["product_id"], p["name"], p["unit"], p["n"], f"{p['common']:g}", f"{p['share']:.0f}", f"{p['min']:g}", f"{p['max']:g}",
+                        f"{p['mrp']:g}" if p["mrp"] else "", f"{p['below_mrp']:.0f}", f"{p['avg_disc']:.1f}", p["oos"], p["not_listed"], p["differing"]])
+
+
+def _rng(a, b): return f"₹{a:g}" if a == b else f"₹{a:g}–{b:g}"
+
+
+PRODUCT_SEGMENTS = {  # one short segment per product, shown in the configured order
+    "price": lambda p: f"₹{p['common']:g} at {p['share']:.0f}%" if p["n"] else "no price",
+    "range": lambda p: f"range {_rng(p['min'], p['max'])}" if p["n"] and p["min"] != p["max"] else None,
+    "mrp": lambda p: f"MRP ₹{p['mrp']:g}" if p["mrp"] else None,
+    "below_mrp": lambda p: f"{p['below_mrp']:.0f}% below MRP" if p["mrp"] and p["n"] else None,
+    "discount": lambda p: f"avg {p['avg_disc']:.0f}% off" if p["avg_disc"] else None,
+    "differs": lambda p: f"{p['differing']} differ" if p["differing"] else None,
+    "oos": lambda p: f"{p['oos']} OOS" if p["oos"] else None,
+    "notlisted": lambda p: f"{p['not_listed']} not listed" if p["not_listed"] else None}
+
+
+def audit_lines(res, metrics=DEFAULT_METRICS, top=3, name_len=34):
+    """Done-message body: an overall line, then the `top` least consistent products with the configured segments and the stores that differ."""
+    names = [m.strip() for m in metrics.split(",") if m.strip()]
+    ps = res["products"]
+    if not ps: return ["No listings found in this run."]
+    lines = []
+    if "overall" in names:
+        lines.append(f"📍 {res['stores']} stores · {len(ps)} product{'s' if len(ps) != 1 else ''} · {res['overall']:.0f}% of listings at their most common price")
+    segs = [m for m in names if m in PRODUCT_SEGMENTS]
+    for p in ps[:top]:
+        nm = p["name"] if len(p["name"]) <= name_len else p["name"][:name_len - 1] + "…"
+        parts = [t for m in segs if (t := PRODUCT_SEGMENTS[m](p))]
+        lines.append("• " + " · ".join([nm] + parts))
+        if p["worst"]:
+            lines.append("   ↳ differs: " + ", ".join(f"{lbl} ₹{pr:g}" for lbl, pr in p["worst"]))
+    if len(ps) > top:
+        lines.append(f"…and {len(ps) - top} more in the file")
+    return lines
+
+
 def norm_pack(s):
     return re.sub(r"[^a-z0-9.]", "", (s or "").lower())
 
