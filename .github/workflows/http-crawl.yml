@@ -10,14 +10,14 @@ on:
   workflow_dispatch:
     inputs:
       shards:
-        description: Parallel jobs (1-12)
+        description: Work slices (1-100). Jobs run 10 at a time, so 50 slices = 5 waves of about 4 h
         default: "1"
       limit_stores:
         description: Only the first N stores per shard (0 = all). For pilots.
         default: "5"
       delay:
-        description: Mean seconds between requests per job
-        default: "3"
+        description: Mean seconds between requests per job (slows itself down after 403/429)
+        default: "2.6"
       plan_seeds:
         description: Pilot mode (6 stores spread across cities, every PRID page plus 60 hub candidates) - crawl a few stores fully, then pick seed pages (set cover) and save seeds.txt to the private repo
         type: boolean
@@ -25,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: http-crawl
@@ -38,7 +39,7 @@ jobs:
     steps:
       - id: s
         run: |
-          n="${{ inputs.shards || 8 }}"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 12 ] || { echo "::error::shards must be 1-12"; exit 1; }
+          n="${{ inputs.shards || 50 }}"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 100 ] || { echo "::error::shards must be 1-100"; exit 1; }
           echo "list=$(seq 1 "$n" | jq -sc .)" >> "$GITHUB_OUTPUT"
 
   crawl:
@@ -47,6 +48,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
+      max-parallel: 10   # 10 jobs at once (about 2.5 requests/s in total); the rest queue as waves
       matrix:
         shard: ${{ fromJson(needs.plan.outputs.shards) }}
     env:
@@ -75,13 +77,21 @@ jobs:
           if [ -s .state/seeds.txt ] && [ "${{ inputs.plan_seeds }}" != "true" ]; then echo "SEEDARG=--seeds .state/seeds.txt" >> "$GITHUB_ENV"; fi
           if [ "${{ inputs.plan_seeds }}" = "true" ]; then echo "COVARG=--exhaustive --sample 6 --hubs 60 --coverage output/coverage-${{ matrix.shard }}.jsonl" >> "$GITHUB_ENV"; fi
       - name: Crawl
-        run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards || 8 }} --limit-stores ${{ inputs.limit_stores || 0 }} --delay ${{ inputs.delay || 3 }} $SEEDARG $COVARG
+        run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards || 50 }} --limit-stores ${{ inputs.limit_stores || 0 }} --delay ${{ inputs.delay || 2.6 }} $SEEDARG $COVARG
       - name: Pick seed pages (pilot only, first job)
         if: inputs.plan_seeds && matrix.shard == 1
         run: |
           python3 scripts/plan_seeds.py .state/prids.txt output/coverage-1.jsonl output/seeds.txt
           sha="$(gh api "repos/$GH_REPO/contents/pids/http/seeds.txt" --jq .sha 2>/dev/null || true)"
           gh api -X PUT "repos/$GH_REPO/contents/pids/http/seeds.txt" -f message="Seed pages from pilot (set cover)" -f content="$(base64 -w0 output/seeds.txt)" ${sha:+-f sha="$sha"} > /dev/null
+      - name: Alert if Blinkit blocked this slice
+        if: failure()
+        run: |
+          t="Crawl blocked or failed $(TZ=Asia/Kolkata date +%F)"
+          n="$(gh api -X GET "repos/${{ github.repository }}/issues" -f state=open -f per_page=50 --jq "[.[]|select(.title==\"$t\")]|length" 2>/dev/null || echo 0)"
+          [ "$n" = 0 ] && gh api -X POST "repos/${{ github.repository }}/issues" -f title="$t" -f body="Slice ${{ matrix.shard }} stopped after repeated 403/429 or failed. See run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. The crawl slowed itself down first; consider waiting before a re-run." --jq .html_url || true
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Leave the exit node
         if: always()
         run: command -v tailscale > /dev/null && sudo timeout 60 tailscale set --exit-node= || true

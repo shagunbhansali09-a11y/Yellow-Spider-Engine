@@ -42,16 +42,21 @@ class Blocked(Exception):
     pass
 
 
-def fetch(sess, prid, lat, lon, stats):
+def fetch(sess, prid, lat, lon, stats, pace):
     wait = 60
     for attempt in range(4):
         r = sess.get(URL.format(prid), headers={"lat": lat, "lon": lon}, timeout=40)
         stats["req"] += 1
         stats["bytes"] += int(r.headers.get("Content-Length") or len(r.content) // 9)
         if r.status_code == 200:
+            pace["clean"] += 1
+            if pace["clean"] >= 40 and pace["mult"] > 1.0:  # recover slowly after 40 clean pages
+                pace["mult"] = max(1.0, pace["mult"] * 0.8); pace["clean"] = 0
             return r.text
         if r.status_code in (403, 429) or r.status_code >= 500:
             stats["blocked"] += 1
+            pace["mult"] = min(pace["mult"] * 2, 6.0)  # slow down for the rest of this job
+            pace["clean"] = 0
             print(f"  HTTP {r.status_code} for {prid}; backing off {wait}s", file=sys.stderr, flush=True)
             time.sleep(wait + random.uniform(0, 10))
             wait *= 2
@@ -89,7 +94,9 @@ def main():
     cov = open(a.coverage, "a", encoding="utf-8") if a.coverage else None
     sess = requests.Session()
     stats = {"req": 0, "bytes": 0, "blocked": 0, "stores": 0, "rows": 0, "missing": 0}
+    pace = {"mult": 1.0, "clean": 0}
     consecutive_fail = 0
+    stopped = False
     with open(a.out, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, FIELDS)
         w.writeheader()
@@ -101,8 +108,8 @@ def main():
                         break  # every PRID on the list was seen at this store
                     if seed in seen and not a.exhaustive:
                         continue
-                    time.sleep(a.delay * random.uniform(0.5, 1.5))
-                    html = fetch(sess, seed, lat, lon, stats)
+                    time.sleep(a.delay * pace["mult"] * random.uniform(0.5, 1.5))
+                    html = fetch(sess, seed, lat, lon, stats, pace)
                     items = parse(html)
                     # the store's own merchant is the one serving the seed itself
                     own = next((m for (m, p) in items if p == seed), None)
@@ -131,8 +138,8 @@ def main():
                             if p not in wanted:
                                 cnt[p] = cnt.get(p, 0) + 1
                     for hp in sorted(cnt, key=cnt.get, reverse=True)[:a.hubs]:
-                        time.sleep(a.delay * random.uniform(0.5, 1.5))
-                        html = fetch(sess, hp, lat, lon, stats)
+                        time.sleep(a.delay * pace["mult"] * random.uniform(0.5, 1.5))
+                        html = fetch(sess, hp, lat, lon, stats, pace)
                         items = parse(html)
                         own = next((m for (m, p) in items if p == hp), None)
                         if own is None:
@@ -144,7 +151,7 @@ def main():
                 print(f"store {sid}: blocked on {e}", file=sys.stderr, flush=True)
                 if consecutive_fail >= 3:
                     print("3 stores in a row blocked; stopping this shard", file=sys.stderr)
-                    w.writerows(rows); break
+                    w.writerows(rows); stopped = True; break
             except requests.RequestException as e:
                 print(f"store {sid}: {e}", file=sys.stderr, flush=True)
             uniq = {(r["merchant_id"], r["product_id"]): r for r in rows}
@@ -156,6 +163,8 @@ def main():
     if cov:
         cov.close()
     print("done", json.dumps(stats), flush=True)
+    if stopped:
+        sys.exit(3)  # blocked: the workflow raises an alert
     sys.exit(0 if stats["stores"] else 1)
 
 
