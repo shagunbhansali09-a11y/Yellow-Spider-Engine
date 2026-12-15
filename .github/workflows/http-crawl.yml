@@ -1,0 +1,76 @@
+name: HTTP crawl
+
+# Light crawl: plain HTTP product pages (no emulator). Each store needs only a few pages because
+# one page lists ~30 products. Traffic leaves through the home exit node so Blinkit sees an
+# Indian connection. Results go to a daily CSV in a release of the PRIVATE repo.
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Parallel jobs (1-12)
+        default: "1"
+      limit_stores:
+        description: Only the first N stores per shard (0 = all). For pilots.
+        default: "5"
+      delay:
+        description: Mean seconds between requests per job
+        default: "3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: http-crawl
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.s.outputs.list }}
+    steps:
+      - id: s
+        run: |
+          n="${{ inputs.shards }}"; [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le 12 ] || { echo "::error::shards must be 1-12"; exit 1; }
+          echo "list=$(seq 1 "$n" | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  crawl:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    env:
+      GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+      GH_REPO: shagunbhansali09-a11y/yellow-spider-private
+    steps:
+      - uses: actions/checkout@v4
+      - name: Connect through the exit node
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID || secrets.TS_0AUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET || secrets.TS_0AUTH_SECRET }}
+          tags: tag:ci
+          args: --exit-node=${{ secrets.TS_EXIT_NODE }}
+      - name: Check the connection country (country only, logs are public)
+        run: |
+          c=""; for i in 1 2 3 4 5; do c="$(curl -s --max-time 30 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2 || true)"; [ "$c" = IN ] && break; sleep 15; done
+          echo "Connection country: ${c:-unknown}"; [ "$c" = IN ] || { echo "::error::Not an Indian connection"; exit 1; }
+      - name: Get inputs (private)
+        run: |
+          mkdir -p .state output
+          for f in stores.txt prids.txt; do gh api "repos/$GH_REPO/contents/pids/http/$f" -H "Accept: application/vnd.github.raw" > ".state/$f"; done
+      - name: Crawl
+        run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards }} --limit-stores ${{ inputs.limit_stores }} --delay ${{ inputs.delay }}
+      - name: Leave the exit node
+        if: always()
+        run: command -v tailscale > /dev/null && sudo timeout 60 tailscale set --exit-node= || true
+      - name: Save rows (private release)
+        if: always()
+        run: |
+          tag="http-$(TZ=Asia/Kolkata date +%F)"
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --title "$tag" --notes "HTTP crawl rows" > /dev/null
+          gh release upload "$tag" output/rows-${{ matrix.shard }}.csv --clobber
