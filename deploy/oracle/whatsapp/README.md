@@ -6,7 +6,7 @@ release in Yellow-Spider-Private). `status` and `help` also work. Only numbers i
 every webhook call is checked with the Meta app secret signature.
 
 Does not clash with the daily run: own output folder, own lock (one ad-hoc job at a time, others queue), only
-`ADHOC_WORKERS` (12, about 5 requests/s with ADHOC_DELAY=2.4) extra workers on the same exit node. Replies are free-form service messages inside
+`ADHOC_WORKERS` (6, about 5 requests/s with ADHOC_DELAY=1.2; each worker uses about 66 MB) extra workers on the same exit node. Replies are free-form service messages inside
 Meta's 24 h window, which are free. Uses the official Cloud API only.
 
 ## One-time Meta setup (about 15 min, you do this)
