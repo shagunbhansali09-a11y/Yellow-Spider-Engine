@@ -13,11 +13,11 @@ done
 seedarg=""; [ -s "$jd/seeds.txt" ] && seedarg="--seeds $jd/seeds.txt"
 c="$(curl -s --max-time 30 -x socks5h://127.0.0.1:1055 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2)"
 [ "$c" = "IN" ] || { echo "Not an Indian connection ($c). Is the home PC on?"; exit 1; }
-w="${ADHOC_WORKERS:-2}"; n="$(wc -l < "$jd/stores.txt")"; [ "$n" -lt "$w" ] && w="$n"
+w="${ADHOC_WORKERS:-12}"; n="$(wc -l < "$jd/stores.txt")"; [ "$n" -lt "$w" ] && w="$n"
 pids=()
 for i in $(seq 1 "$w"); do
   ./venv/bin/python engine/scripts/http_crawl.py --stores "$jd/stores.txt" --prids "$jd/prids.txt" $seedarg \
-    --out "$out/rows-$i.csv" --shard "$i" --shards "$w" --delay "${DELAY:-2.6}" \
+    --out "$out/rows-$i.csv" --shard "$i" --shards "$w" --delay "${ADHOC_DELAY:-2.4}" \
     --proxy socks5h://127.0.0.1:1055 > "$out/log-$i.txt" 2>&1 &
   pids+=($!)
 done
