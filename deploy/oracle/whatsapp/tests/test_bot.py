@@ -275,6 +275,10 @@ class Voice(unittest.TestCase):
         self.assertEqual(u, {"9198111": "Asha Rao", "919222": "Ravi", "919333": ""})
         self.assertEqual(voice.greeting("Asha", 9), "Good morning, Asha"); self.assertEqual(voice.greeting("", 20), "Good evening")
 
+    def test_brands_field(self):
+        self.assertEqual(voice.parse_brands("919111:Asha:Saffola, 919222:Ravi,919333::X Y,919444:Z:"), {"919111": "Saffola", "919333": "X Y"})
+        self.assertEqual(voice.parse_users("919111:Asha:Saffola"), {"919111": "Asha"})
+
     def test_bar_and_dur(self):
         self.assertEqual(voice.bar(50), "▓▓▓▓▓░░░░░"); self.assertEqual(voice.bar(0), "░" * 10); self.assertEqual(voice.bar(100), "▓" * 10)
         self.assertEqual(voice.fmt_dur(340), "5m 40s"); self.assertEqual(voice.fmt_dur(4000), "1h 6m")
@@ -370,6 +374,19 @@ class Flows(unittest.TestCase):
         bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
         bot.handle_text("1", "pune"); bot.pending["1"]["t"] -= 4000; bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
         bot.handle_text("1", "pune"); bot.handle_action("1", "edit"); self.assertIn("pune", self.sent[-1])
+
+    def test_default_brand(self):
+        bot.BRANDS["1"] = "Saffola"
+        try:
+            bot.handle_text("1", "pune"); self.assertIn("brand saffola (your default)", self.posts[-1]["interactive"]["body"]["text"])
+            bot.handle_action("1", "go"); self.assertEqual(json.load(open(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json"))), {"brand": "saffola"})
+            self.assertEqual(bot.DB.d["last"]["1"]["spec"], "pune")  # stored without the default, so edits to it apply later
+            bot.handle_text("1", "pune brand fortune"); bot.handle_action("1", "go")
+            self.assertEqual(json.load(open(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json"))), {"brand": "fortune"})
+            bot.handle_text("1", "pune all brands"); bot.handle_action("1", "go")
+            self.assertFalse(os.path.exists(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json")))
+        finally:
+            bot.BRANDS.clear()
 
     def test_scheduled_skips_confirm(self):
         bot.start_job("1", "delhi", scheduled=True); self.assertEqual(bot.jobs.get_nowait()["n"], 1)

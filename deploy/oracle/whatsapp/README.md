@@ -37,7 +37,7 @@ Note: with the test number, messaging works only to numbers you added in step 2.
 - Built for brands auditing their own price presence on Blinkit. Done is a per-product price-consistency snapshot: most common price and its share of listings, range, plus OOS / not-listed counts, and the stores that differ. `WA_METRICS` picks and orders the segments (`overall,price,range,mrp,below_mrp,discount,differs,oos,notlisted`); `WA_TOP_PRODUCTS` (3) sets how many products show (least consistent first).
 - Two CSVs arrive as WhatsApp documents: `...-stores.csv` (one row per store x product: live price, MRP, discount %, stock, most common price, difference; stores that differ first) and `...-products.csv` (one row per product). Add `xlsx` for Excel.
 - `again` repeats your last crawl, `⭐` saves it, `favs` lists favourites, `fav 2` runs one. Replying *again* to any old result re-runs that result.
-- Clients: `WA_ALLOWED=919111111111:Asha,919222222222:Ravi`. Names are used in greetings (falls back to the WhatsApp profile name).
+- Clients: `WA_ALLOWED=919111111111:Asha:Saffola,919222222222:Ravi`. Names are used in greetings (falls back to the WhatsApp profile name). The optional third field is a default brand: it is added to every crawl that same client starts (`again`, favourites and schedules too) unless they type `brand X` or `all brands`.
 
 ## Commands
 Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in stock xlsx`.

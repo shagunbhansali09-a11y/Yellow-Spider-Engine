@@ -16,6 +16,17 @@ def parse_users(s):
     return out
 
 
+def parse_brands(s):
+    """'919111:Asha:Saffola, 919222:Ravi' -> {'919111': 'Saffola'} (optional default brand per number)."""
+    out = {}
+    for part in (s or "").split(","):
+        bits = part.split(":")
+        num = re.sub(r"\D", "", bits[0])
+        if num and len(bits) > 2 and bits[2].strip():
+            out[num] = bits[2].strip()
+    return out
+
+
 def greeting(name, hour):
     part = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
     return f"{part}, {name}" if name else part

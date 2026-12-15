@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analysis, cmds, voice
 from geo import Geocoder
-from parse import area_names, load_map, parse_request
+from parse import RE_BRAND, area_names, load_map, parse_request
 from store import Store
 
 E = os.environ.get
@@ -15,6 +15,7 @@ BASE = E("CRAWL_DIR", "/opt/blinkit-crawl")
 TOKEN, PHONE_ID = E("WA_TOKEN", ""), E("WA_PHONE_ID", "")
 VERIFY, SECRET = E("WA_VERIFY_TOKEN", ""), E("WA_APP_SECRET", "")
 USERS = voice.parse_users(E("WA_ALLOWED", ""))  # "919111:Asha,919222:Ravi" (names optional) -> {number: name}
+BRANDS = voice.parse_brands(E("WA_ALLOWED", ""))  # optional third field: default brand for that number
 ALLOWED = set(USERS)
 CONFIRM = E("WA_CONFIRM", "1") != "0"  # confirm card before every crawl a person types or taps (scheduled ones skip it)
 METRICS = E("WA_METRICS", analysis.DEFAULT_METRICS)  # price-audit headline segments, in order (see analysis.PRODUCT_SEGMENTS)
@@ -125,7 +126,16 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
         if fixes:
             pending[sender] = {"kind": "fix", "spec": voice.apply_fixes(spec, fixes), "t": time.time()}
             return post(voice.did_you_mean(sender, fixes))
-    req = parse_request(spec, rows, DB.d["groups"], geocode=GEO)
+    eff, dflt = spec, BRANDS.get(sender)  # a client's default brand applies unless they name a brand or say "all brands"
+    if re.search(r"\ball brands\b", eff, re.I):
+        eff, dflt = re.sub(r"\ball brands\b", " ", eff, flags=re.I), None
+    elif dflt and not RE_BRAND.search(eff):
+        eff += f" brand {dflt}"
+    else:
+        dflt = None
+    req = parse_request(eff, rows, DB.d["groups"], geocode=GEO)
+    if dflt:
+        req["notes"] = [n + " (your default)" if n.startswith("brand ") else n for n in req["notes"]]
     if req["bad"]:
         return send(sender, "⚠️ " + "\n".join(req["bad"]))
     sel = req["stores"]
@@ -148,8 +158,10 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
         f.writelines(f"{r['id']} {r['lat']} {r['lon']}\n" for r in sel)
     if req["prids"]:
         open(os.path.join(d, "prids.custom"), "w").write("\n".join(req["prids"]) + "\n")
+    rf = os.path.join(d, "rowfilter.json")
+    if os.path.exists(rf): os.remove(rf)  # same-second job ids share a folder; never inherit a stale filter
     if req["rowfilter"]:
-        json.dump(req["rowfilter"], open(os.path.join(d, "rowfilter.json"), "w"))
+        with open(rf, "w") as f: json.dump(req["rowfilter"], f)
     if not scheduled:
         DB.d["last"][sender] = {"spec": spec.strip(), "summary": DB.d["last"].get(sender, {}).get("summary", "")}; DB.save()
     ahead = jobs.qsize() + (1 if state["running"] else 0)
