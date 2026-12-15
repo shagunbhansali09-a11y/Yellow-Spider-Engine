@@ -19,7 +19,7 @@ on:
         description: Mean seconds between requests per job
         default: "3"
       plan_seeds:
-        description: Pilot mode - crawl a few stores fully, then pick seed pages (set cover) and save seeds.txt to the private repo
+        description: Pilot mode (6 stores spread across cities, every PRID page plus 60 hub candidates) - crawl a few stores fully, then pick seed pages (set cover) and save seeds.txt to the private repo
         type: boolean
         default: false
 
@@ -73,7 +73,7 @@ jobs:
         run: |
           gh api "repos/$GH_REPO/contents/pids/http/seeds.txt" -H "Accept: application/vnd.github.raw" > .state/seeds.txt 2>/dev/null || : > .state/seeds.txt
           if [ -s .state/seeds.txt ] && [ "${{ inputs.plan_seeds }}" != "true" ]; then echo "SEEDARG=--seeds .state/seeds.txt" >> "$GITHUB_ENV"; fi
-          if [ "${{ inputs.plan_seeds }}" = "true" ]; then echo "COVARG=--exhaustive --coverage output/coverage-${{ matrix.shard }}.jsonl" >> "$GITHUB_ENV"; fi
+          if [ "${{ inputs.plan_seeds }}" = "true" ]; then echo "COVARG=--exhaustive --sample 6 --hubs 60 --coverage output/coverage-${{ matrix.shard }}.jsonl" >> "$GITHUB_ENV"; fi
       - name: Crawl
         run: pip install -q requests && python3 scripts/http_crawl.py --stores .state/stores.txt --prids .state/prids.txt --out output/rows-${{ matrix.shard }}.csv --shard ${{ matrix.shard }} --shards ${{ inputs.shards || 8 }} --limit-stores ${{ inputs.limit_stores || 0 }} --delay ${{ inputs.delay || 3 }} $SEEDARG $COVARG
       - name: Pick seed pages (pilot only, first job)
@@ -91,3 +91,4 @@ jobs:
           tag="http-$(TZ=Asia/Kolkata date +%F)"
           gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --title "$tag" --notes "HTTP crawl rows" > /dev/null
           gh release upload "$tag" output/rows-${{ matrix.shard }}.csv --clobber
+          ls output/coverage-*.jsonl > /dev/null 2>&1 && gh release upload "$tag" output/coverage-*.jsonl --clobber || true

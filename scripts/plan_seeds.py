@@ -40,6 +40,8 @@ def main():
         uncovered -= {p for p, v in freq[best].items() if v >= 0.5}
     with open(sys.argv[3], "w") as f:
         f.write("".join(p + "\n" for p in picks))
+    stores = {json.loads(l)["store"] for l in open(sys.argv[2], encoding="utf-8")}
+    print(f"{len(stores)} sampled stores; expected pages per store about {len(picks) + len(uncovered)} ({len(picks)} seeds + {len(uncovered)} direct)")
     print(f"{len(picks)} seeds cover {len(wanted) - len(uncovered)}/{len(wanted)} PRIDs; {len(uncovered)} left for direct fetch")
 
 
