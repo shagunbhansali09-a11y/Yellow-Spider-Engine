@@ -2,7 +2,7 @@ import csv, json, os, random, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 TMP = tempfile.mkdtemp()
 os.environ["CRAWL_DIR"] = TMP
-import analysis, bot, cmds, olc, parse, store
+import analysis, bot, cmds, olc, parse, store, voice
 
 # tiny map: 3 Mumbai stores (one central), 2 Pune, 1 Delhi, 1 Bangalore
 _c = olc.decode("7JFJ2222+22")  # anchor: mumbai store 1 sits on it, store 3 ~5 km away, store 2 ~35 km away
@@ -204,12 +204,16 @@ class Store(unittest.TestCase):
 class Bot(unittest.TestCase):
     def setUp(self):
         self.sent = []
+        self.posts = []
         bot.send = lambda to, text: self.sent.append(text)
+        bot.post = lambda payload: (self.posts.append(payload), "wamid.%d" % len(self.posts))[1]
+        bot.pending.clear(); bot.CONFIRM = False
         bot.refresh_map = lambda: None
         os.makedirs(os.path.dirname(bot.MAP), exist_ok=True)
         with open(bot.MAP, "w", newline="") as f:
             w = csv.DictWriter(f, ["id", "plus_code", "city", "lat", "lon"]); w.writeheader(); w.writerows(ROWS)
         bot.DB.d["groups"].clear(); bot.DB.d["schedules"].clear()
+        for k in ("last", "favs", "msgspec"): bot.DB.d[k].clear()
         while not bot.jobs.empty(): bot.jobs.get()
 
     def test_help_mentions_everything(self):
@@ -245,6 +249,7 @@ class Bot(unittest.TestCase):
         bot.handle_text("1", "1 per city 1 per city mumbai pune delhi bangalore")
         self.assertIn("Too many", self.sent[-1]); bot.MAX_STORES = 400
         bot.handle_text("1", "xyz"); self.assertIn("No known locations", self.sent[-1])
+        self.assertEqual(self.posts[-1]["interactive"]["type"], "list")  # quick picks offered
 
     def test_progress_and_idle(self):
         bot.state["running"] = None
@@ -258,6 +263,127 @@ class Bot(unittest.TestCase):
 
     def test_cancel_nothing(self):
         bot.handle_text("1", "cancel"); self.assertIn("Nothing to cancel", self.sent[-1])
+
+
+def btn_ids(p): return [b["reply"]["id"] for b in p["interactive"]["action"]["buttons"]]
+def row_ids(p): return [r["id"] for r in p["interactive"]["action"]["sections"][0]["rows"]]
+
+
+class Voice(unittest.TestCase):
+    def test_users_and_greeting(self):
+        u = voice.parse_users("+91 98111:Asha Rao, 919222:Ravi,919333")
+        self.assertEqual(u, {"9198111": "Asha Rao", "919222": "Ravi", "919333": ""})
+        self.assertEqual(voice.greeting("Asha", 9), "Good morning, Asha"); self.assertEqual(voice.greeting("", 20), "Good evening")
+
+    def test_bar_and_dur(self):
+        self.assertEqual(voice.bar(50), "▓▓▓▓▓░░░░░"); self.assertEqual(voice.bar(0), "░" * 10); self.assertEqual(voice.bar(100), "▓" * 10)
+        self.assertEqual(voice.fmt_dur(340), "5m 40s"); self.assertEqual(voice.fmt_dur(4000), "1h 6m")
+
+    def test_eta_scales_with_products(self):
+        self.assertGreater(voice.eta_seconds(10, 0), voice.eta_seconds(10, 5)); self.assertEqual(voice.eta_seconds(10, 0, 10), 100)
+
+    def test_payload_limits(self):
+        p = voice.buttons("1", "x", [("a", "A very long button title indeed"), ("b", "B"), ("c", "C"), ("d", "D")])
+        self.assertEqual(len(p["interactive"]["action"]["buttons"]), 3)
+        self.assertLessEqual(len(p["interactive"]["action"]["buttons"][0]["reply"]["title"]), 20)
+        m = voice.menu("1", "Asha", 9)
+        self.assertLessEqual(len(row_ids(m)), 10); self.assertIn("Good morning, Asha", m["interactive"]["body"]["text"])
+
+    def test_did_you_mean(self):
+        self.assertEqual(voice.suggest("bandar and mumbi 1 per city", ["bandra", "mumbai"]), [("bandar", "bandra"), ("mumbi", "mumbai")])
+        self.assertEqual(voice.suggest("region south prid 476608 in stock", ["mumbai", "south west"]), [])
+        self.assertEqual(voice.suggest("6JWRCWRV+HR4 pune", ["pune"]), [])
+        self.assertEqual(voice.apply_fixes("Mumbi pune", [("mumbi", "mumbai")]), "mumbai pune")
+
+    def test_cmds_shortcuts(self):
+        for t, n in (("hi", "menu"), ("Again", "again"), ("⭐", "fav"), ("favs", "favs"), ("last results", "last")):
+            self.assertEqual(cmds.command(t)[0], n)
+        self.assertEqual(cmds.command("fav 2"), ("runfav", {"n": 2}))
+
+
+class Headline(unittest.TestCase):
+    def setUp(self):
+        self.p = os.path.join(TMP, "h.csv"); write_csv(self.p, DATA)
+        self.lab = {"900001": "Andheri W, Mumbai", "900002": "Powai, Mumbai", "900004": "Kothrud, Pune"}
+
+    def test_default_lines(self):
+        l = analysis.headline(self.p, self.lab)
+        self.assertEqual(l[0], "💰 Cheapest Saffola Gold 1 L: ₹170 (Andheri W, Mumbai)")
+        self.assertEqual(l[1], "📉 Biggest discount: 15% off Saffola Gold 1 L (Andheri W, Mumbai)")
+        self.assertEqual(l[2], "🟢 In stock at 75% of listings")
+
+    def test_configurable_metrics(self):
+        l = analysis.headline(self.p, self.lab, "stores, bogus, spread, avg_discount")
+        self.assertEqual(len(l), 3); self.assertTrue(l[0].startswith("📍 3 stores"))
+        self.assertIn("₹170 to ₹200 across 3 stores", l[1]); self.assertEqual(l[2], "🏷️ Average discount: 7%")
+
+    def test_empty(self):
+        write_csv(self.p, [DATA[2]])
+        self.assertEqual(analysis.headline(self.p, {}), ["No in-stock listings found in this run."])
+
+
+class Flows(unittest.TestCase):
+    """Conversation flows: menu, confirm, fuzzy, shortcuts, done message."""
+    def setUp(self):
+        Bot.setUp(self); bot.CONFIRM = True; bot.USERS.clear(); bot.USERS["1"] = "Asha Rao"
+
+    def test_menu_greets_by_name(self):
+        bot.handle_text("1", "hi")
+        self.assertIn("Asha", self.posts[-1]["interactive"]["body"]["text"]); self.assertIn("m:new", row_ids(self.posts[-1]))
+
+    def test_confirm_then_start(self):
+        bot.handle_text("1", "pune prid 111 222")
+        p = self.posts[-1]; self.assertEqual(btn_ids(p), ["go", "edit", "x"])
+        txt = p["interactive"]["body"]["text"]; self.assertIn("2 stores", txt); self.assertIn("2 products", txt); self.assertTrue(bot.jobs.empty())
+        bot.handle_action("1", "go"); job = bot.jobs.get_nowait(); self.assertEqual(job["n"], 2)
+        self.assertEqual(job["title"], "Pune"); self.assertEqual(bot.DB.d["last"]["1"]["spec"], "pune prid 111 222")
+
+    def test_edit_cancel_and_expiry(self):
+        bot.handle_text("1", "pune"); bot.handle_action("1", "x")
+        self.assertTrue(bot.jobs.empty()); self.assertIn("Nothing started", self.sent[-1])
+        bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
+        bot.handle_text("1", "pune"); bot.pending["1"]["t"] -= 4000; bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
+        bot.handle_text("1", "pune"); bot.handle_action("1", "edit"); self.assertIn("pune", self.sent[-1])
+
+    def test_scheduled_skips_confirm(self):
+        bot.start_job("1", "delhi", scheduled=True); self.assertEqual(bot.jobs.get_nowait()["n"], 1)
+
+    def test_did_you_mean_flow(self):
+        bot.handle_text("1", "punee 1 per city"); self.assertTrue(bot.jobs.empty())
+        self.assertIn("Pune", self.posts[-1]["interactive"]["body"]["text"]); self.assertEqual(btn_ids(self.posts[-1]), ["fix:y", "fix:n"])
+        bot.handle_action("1", "fix:y"); self.assertEqual(btn_ids(self.posts[-1]), ["go", "edit", "x"])
+        self.assertEqual(bot.pending["1"]["spec"], "pune 1 per city")
+        bot.handle_text("1", "puneee"); bot.handle_action("1", "fix:n"); self.assertIn("spelling", self.sent[-1])
+
+    def test_quick_picks_and_cities(self):
+        bot.handle_action("1", "m:new"); self.assertIn("q:1 per city", row_ids(self.posts[-1]))
+        bot.handle_action("1", "m:cities"); self.assertEqual(row_ids(self.posts[-1])[0], "q:mumbai")
+        bot.handle_action("1", "q:pune"); self.assertEqual(btn_ids(self.posts[-1]), ["go", "edit", "x"])
+
+    def test_again_favourites_and_reply_context(self):
+        bot.handle_text("1", "again"); self.assertIn("Nothing to repeat", self.sent[-1])
+        bot.DB.d["last"]["1"] = {"spec": "pune", "summary": "SUMMARY"}
+        bot.handle_text("1", "last"); self.assertEqual(self.sent[-1], "SUMMARY")
+        bot.handle_text("1", "again"); self.assertEqual(bot.pending["1"]["spec"], "pune")
+        bot.handle_text("1", "⭐"); self.assertIn("favourite 1", self.sent[-1]); bot.handle_text("1", "fav"); self.assertEqual(bot.DB.d["favs"]["1"], ["pune"])
+        bot.handle_text("1", "favs"); self.assertEqual(row_ids(self.posts[-1]), ["f:1"])
+        bot.handle_action("1", "f:1"); self.assertEqual(bot.pending["1"]["spec"], "pune")
+        bot.DB.remember_msg("wamid.OLD", "delhi"); bot.handle_text("1", "again", ctx="wamid.OLD"); self.assertEqual(bot.pending["1"]["spec"], "delhi")
+        bot.handle_text("1", "fav 9"); self.assertIn("No such", self.sent[-1])
+
+    def test_done_message_and_file(self):
+        docs = []
+        bot.send_document = lambda to, path, name, mime=None: (docs.append((name, mime)), "wamid.DOC")[1]
+        csvp = os.path.join(TMP, "d.csv"); write_csv(csvp, DATA)
+        job = dict(sender="1", jid="J1", n=3, xlsx=False, city={}, labels={"900001": "Andheri W, Mumbai", "900002": "Powai, Mumbai"},
+                   spec="mumbai", title="Mumbai", n_prids=0)
+        bot.finish_ok(job, 340, csvp, "https://x/y.csv")
+        t = self.sent[-1]
+        self.assertTrue(t.startswith("✅ *Mumbai done in 5m 40s*, Asha")); self.assertIn("💰 Cheapest", t); self.assertIn("📎 CSV attached", t)
+        self.assertEqual(docs[0][1], "text/csv"); self.assertTrue(docs[0][0].startswith("yellow-spider-mumbai-"))
+        self.assertEqual(bot.DB.d["msgspec"]["wamid.DOC"], "mumbai"); self.assertEqual(bot.DB.d["last"]["1"]["summary"], t)
+        for line in t.splitlines():  # brand voice: at most one emoji-led symbol per line
+            self.assertLessEqual(sum(ord(c) > 0x2000 for c in line.split("*")[0][:3]), 2)
 
 
 if __name__ == "__main__":

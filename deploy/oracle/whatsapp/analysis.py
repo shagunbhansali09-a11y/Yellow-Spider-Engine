@@ -44,6 +44,84 @@ def summary(path, city_of):
     return "\n".join(lines)
 
 
+# ---- client headline: configurable metrics (WA_METRICS="cheapest,discount,stock") -----------------------
+def collect(path, label_of):
+    """One pass over a CSV -> stats dict (memory-light: per-product aggregates only)."""
+    st = {"listings": 0, "ok": 0, "stores": set(), "prod": {}, "best_disc": None, "disc_sum": 0.0, "disc_n": 0}
+    for r in read_rows(path):
+        st["listings"] += 1; st["stores"].add(r["location_id"])
+        if not in_stock(r):
+            continue
+        st["ok"] += 1
+        p, mrp = num(r["price"]), num(r.get("mrp"))
+        name = " ".join(((r.get("name") or "").strip() or f"#{r.get('product_id', '?')}").split())
+        a = st["prod"].setdefault(name, {"n": 0, "lo": (p, r["location_id"]), "hi": (p, r["location_id"])})
+        a["n"] += 1
+        if p < a["lo"][0]: a["lo"] = (p, r["location_id"])
+        if p > a["hi"][0]: a["hi"] = (p, r["location_id"])
+        if mrp > 0 and p <= mrp:
+            d = 100 * (mrp - p) / mrp
+            st["disc_sum"] += d; st["disc_n"] += 1
+            if st["best_disc"] is None or d > st["best_disc"][0]:
+                st["best_disc"] = (d, name, r["location_id"])
+    st["label"] = label_of
+    return st
+
+
+def _hero(st):
+    return max(st["prod"].items(), key=lambda kv: (kv[1]["n"], kv[0]), default=(None, None))
+
+
+def _lbl(st, i): return st["label"].get(i, "") or i
+
+
+def m_cheapest(st):
+    n, a = _hero(st)
+    return f"💰 Cheapest {n}: ₹{a['lo'][0]:g} ({_lbl(st, a['lo'][1])})" if n else None
+
+
+def m_priciest(st):
+    n, a = _hero(st)
+    return f"💎 Priciest {n}: ₹{a['hi'][0]:g} ({_lbl(st, a['hi'][1])})" if n else None
+
+
+def m_spread(st):
+    n, a = _hero(st)
+    return f"↔️ {n}: ₹{a['lo'][0]:g} to ₹{a['hi'][0]:g} across {a['n']} stores" if n and a["n"] > 1 else None
+
+
+def m_discount(st):
+    b = st["best_disc"]
+    return f"📉 Biggest discount: {b[0]:.0f}% off {b[1]} ({_lbl(st, b[2])})" if b and b[0] >= 1 else None
+
+
+def m_avg_discount(st):
+    return f"🏷️ Average discount: {st['disc_sum'] / st['disc_n']:.0f}%" if st["disc_n"] else None
+
+
+def m_stock(st):
+    return f"🟢 In stock at {100 * st['ok'] / st['listings']:.0f}% of listings" if st["listings"] else None
+
+
+def m_stores(st):
+    return f"📍 {len(st['stores'])} stores · {st['listings']} listings"
+
+
+METRICS = {"cheapest": m_cheapest, "priciest": m_priciest, "spread": m_spread, "discount": m_discount,
+           "avg_discount": m_avg_discount, "stock": m_stock, "stores": m_stores}
+DEFAULT_METRICS = "cheapest,discount,stock"
+
+
+def headline(path, label_of, metrics=DEFAULT_METRICS):
+    """Result lines for the Done message, in the order configured. Unknown metric names are skipped."""
+    st = collect(path, label_of)
+    if not st["ok"]:
+        return ["No in-stock listings found in this run."]
+    names = [m.strip() for m in (metrics or DEFAULT_METRICS).split(",") if m.strip() in METRICS]
+    lines = [l for l in (METRICS[m](st) for m in names) if l]
+    return lines or ["No in-stock listings found in this run."]
+
+
 def norm_pack(s):
     return re.sub(r"[^a-z0-9.]", "", (s or "").lower())
 

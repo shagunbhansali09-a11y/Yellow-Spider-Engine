@@ -29,7 +29,16 @@ Meta's 24 h window, which are free. Uses the official Cloud API only.
 Note: with the test number, messaging works only to numbers you added in step 2.
 
 
-## Commands (all plain rules, no AI at runtime)
+## Client experience (all plain rules, no AI at runtime)
+- `hi` opens a tap menu (new crawl, pick a city, run last again, favourites, last results, schedules). Cities and quick picks are WhatsApp lists, so nothing to remember.
+- Every typed or tapped crawl gets a confirm card: stores, products, ETA, [Start] [Edit] [Cancel]. Scheduled runs skip it (`WA_CONFIRM=0` turns it off).
+- Typos get a did-you-mean (`difflib`): "Did you mean *Pune*?" [Yes] [No].
+- Progress: WhatsApp can't edit sent messages, so runs of 8+ stores post a bar at 25/50/75% (`▓▓▓▓▓░░░░░ 50%`); `progress` shows it any time.
+- Done is a headline (cheapest, biggest discount, stock; set `WA_METRICS` to change or reorder) and the CSV as a WhatsApp document. Add `xlsx` for Excel.
+- `again` repeats your last crawl, `⭐` saves it, `favs` lists favourites, `fav 2` runs one. Replying *again* to any old result re-runs that result.
+- Clients: `WA_ALLOWED=919111111111:Asha,919222222222:Ravi`. Names are used in greetings (falls back to the WhatsApp profile name).
+
+## Commands
 Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in stock xlsx`.
 
 | Kind | Examples |
