@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# One-off crawl for a subset of stores. Usage: run_adhoc.sh JOBDIR JOBID  (JOBDIR/stores.txt exists)
+# Separate from the daily run: own output dir, own lock (one ad-hoc job at a time), few workers.
+# Last stdout line is the release URL.
+set -uo pipefail
+cd /opt/blinkit-crawl
+jd="$1"; jid="$2"; out="out/adhoc-$jid"; mkdir -p "$out"
+exec 9>/var/lock/blinkit-adhoc.lock; flock 9
+api="https://api.github.com/repos/$PRIVATE_REPO"
+for f in prids.txt seeds.txt; do
+  curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "$api/contents/pids/http/$f" -o "$jd/$f" || : > "$jd/$f"
+done
+seedarg=""; [ -s "$jd/seeds.txt" ] && seedarg="--seeds $jd/seeds.txt"
+c="$(curl -s --max-time 30 -x socks5h://127.0.0.1:1055 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2)"
+[ "$c" = "IN" ] || { echo "Not an Indian connection ($c). Is the home PC on?"; exit 1; }
+w="${ADHOC_WORKERS:-6}"; n="$(wc -l < "$jd/stores.txt")"; [ "$n" -lt "$w" ] && w="$n"
+pids=()
+for i in $(seq 1 "$w"); do
+  ./venv/bin/python engine/scripts/http_crawl.py --stores "$jd/stores.txt" --prids "$jd/prids.txt" $seedarg \
+    --out "$out/rows-$i.csv" --shard "$i" --shards "$w" --delay "${ADHOC_DELAY:-1.2}" \
+    --proxy socks5h://127.0.0.1:1055 > "$out/log-$i.txt" 2>&1 &
+  pids+=($!)
+done
+rc=0; for p in "${pids[@]}"; do wait "$p" || rc=$?; done
+f="$out/adhoc-$jid.csv"; first=1
+for r in "$out"/rows-*.csv; do [ -f "$r" ] || continue
+  if [ "$first" = 1 ]; then cat "$r" > "$f"; first=0; else tail -n +2 "$r" >> "$f"; fi; done
+[ -s "$f" ] || { echo "no rows produced (exit $rc)"; exit "${rc/0/1}"; }
+tag="adhoc-$jid"
+curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$api/releases" -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" > /dev/null 2>&1 || true
+rel="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/$tag")"
+rid="$(printf '%s' "$rel" | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')"
+curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: text/csv" \
+  "https://uploads.github.com/repos/$PRIVATE_REPO/releases/$rid/assets?name=$(basename "$f")" --data-binary @"$f" > /dev/null || { echo "upload failed"; exit 1; }
+echo "https://github.com/$PRIVATE_REPO/releases/tag/$tag"
+exit "$rc"
