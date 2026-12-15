@@ -14,8 +14,18 @@ ALLOWED = {n.strip().lstrip("+") for n in E("WA_ALLOWED", "").split(",") if n.st
 MAX_STORES = int(E("ADHOC_MAX_STORES", "200"))
 MAP = os.path.join(BASE, "state", "location_map.csv")
 jobs, seen, state = queue.Queue(), set(), {"running": None}
-HELP = ("Send locations to crawl, e.g.\n900001 900002\n6JWRCWRV+HR4\nthiruvananthapuram\n"
-        f"IDs, plus codes and city names can be mixed (max {MAX_STORES} stores). 'status' shows the current run.")
+HELP = ("🕷️ *Yellow Spider* · Blinkit crawler\n\n"
+        "Send what to crawl:\n"
+        "• Store IDs: `900001 900002`\n"
+        "• Plus codes: `6JWRCWRV+HR4`\n"
+        "• City names: `thiruvananthapuram`\n\n"
+        f"You can mix them (max {MAX_STORES} stores).\n\n"
+        "*Commands*\n• `status` – current run\n• `help` – this menu")
+
+
+def fmt_dur(sec):
+    m = int(sec // 60)
+    return f"{m // 60}h {m % 60}m" if m >= 60 else f"{m} min"
 
 
 def send(to, text):
@@ -46,23 +56,25 @@ def handle_text(sender, text):
     if low in ("help", "hi", "hello", "?"):
         return send(sender, HELP)
     if low == "status":
-        return send(sender, f"Running: {state['running']}" if state["running"] else "Idle.") if jobs.qsize() == 0 else \
-            send(sender, f"Running: {state['running']}; {jobs.qsize()} queued.")
+        if not state["running"]:
+            return send(sender, "😴 *Idle* · nothing running.")
+        q = f"\n⏳ {jobs.qsize()} queued" if jobs.qsize() else ""
+        return send(sender, f"🏃 *Running*\n{state['running']}{q}")
     refresh_map()
     rows, unknown = parse(text, load_map(MAP))
     if not rows:
-        return send(sender, "No known locations found." + (f" Unknown: {', '.join(unknown)}" if unknown else "") + "\n" + HELP)
+        return send(sender, "🤔 *No known locations found.*" + (f"\nUnknown: {', '.join(unknown)}" if unknown else "") + "\n\n" + HELP)
     if len(rows) > MAX_STORES:
-        return send(sender, f"{len(rows)} stores is over the limit of {MAX_STORES}. Send fewer.")
+        return send(sender, f"⚠️ *Too many stores*\n{len(rows)} is over the limit of {MAX_STORES}. Send fewer.")
     jid = time.strftime("%Y%m%d-%H%M%S")
     d = os.path.join(BASE, "state", f"adhoc-{jid}")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "stores.txt"), "w") as f:
         f.writelines(f"{r['id']} {r['lat']} {r['lon']}\n" for r in rows)
     ahead = jobs.qsize() + (1 if state["running"] else 0)
-    msg = f"Queued job {jid}: {len(rows)} stores" + (f" ({ahead} ahead)" if ahead else "") + "."
+    msg = f"📥 *Queued* · `{jid}`\n📍 {len(rows)} stores" + (f"\n⏳ {ahead} job(s) ahead" if ahead else "")
     if unknown:
-        msg += f"\nSkipped unknown: {', '.join(unknown[:10])}"
+        msg += f"\n⚠️ Skipped unknown: {', '.join(unknown[:10])}"
     send(sender, msg)
     jobs.put((sender, jid, d, len(rows)))
 
@@ -71,22 +83,22 @@ def worker():
     while True:
         sender, jid, d, n = jobs.get()
         state["running"] = f"{jid} ({n} stores)"
-        send(sender, f"Started job {jid} ({n} stores).")
+        send(sender, f"🚀 *Started* · `{jid}`\n📍 {n} stores\nI'll message you when the CSV is ready.")
         t0 = time.time()
         try:
             p = subprocess.run([os.path.join(BASE, "run_adhoc.sh"), d, jid], capture_output=True, text=True,
                                timeout=int(E("ADHOC_TIMEOUT", "21600")))
             out = [l for l in p.stdout.splitlines() if l.strip()]
             url = next((l for l in reversed(out) if l.startswith("https://")), "")
-            mins = (time.time() - t0) / 60
+            took = fmt_dur(time.time() - t0)
             if p.returncode == 0 and url:
-                send(sender, f"Finished job {jid} in {mins:.0f} min.\nCSV: {url}\n(open while signed in to GitHub)")
+                send(sender, f"✅ *Done* · `{jid}`\n📍 {n} stores · ⏱️ {took}\n\n📄 CSV: {url}\n_Open while signed in to GitHub._")
             else:
                 tail = "\n".join((p.stdout + p.stderr).splitlines()[-4:])
-                send(sender, f"Job {jid} FAILED (exit {p.returncode}) after {mins:.0f} min.\n{tail}"
-                     + (f"\nPartial CSV: {url}" if url else ""))
+                send(sender, f"❌ *Failed* · `{jid}`\nExit {p.returncode} after {took}\n```{tail}```"
+                     + (f"\n📄 Partial CSV: {url}" if url else ""))
         except Exception as e:
-            send(sender, f"Job {jid} error: {e}")
+            send(sender, f"❌ *Error* · `{jid}`\n{e}")
         state["running"] = None
 
 
