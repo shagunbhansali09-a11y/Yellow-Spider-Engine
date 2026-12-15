@@ -35,6 +35,7 @@ Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in
 | Kind | Examples |
 |---|---|
 | Sampling | `1 per city`, `3 per city`, `random 50`, `state maharashtra`, `region south`, `pin 560`, `nearest 5 <pluscode>`, `within 10 km <pluscode>` |
+| Areas | `area Bandra`, `area Koramangala, Indiranagar`, `pin 560`, `top 5 dense`, `top 2 dense per city` (needs the enriched map; `top N dense` falls back to ~2 km grid cells without it) |
 | Products | `prid 12345, 67890` crawls only those (minutes, not a full pass) |
 | Row filters | `brand saffola`, `pack 1l`, `in stock`, `discount > 10%` (applied to the CSV before upload) |
 | Output | CSV link + text summary (in-stock %, average price, cheapest/costliest store); add `xlsx` for an Excel file, one sheet per city (needs `python3-openpyxl`, installed by setup_whatsapp.sh) |
@@ -43,7 +44,7 @@ Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in
 | Runs | `status`, `progress` (stores done, ETA), `cancel`, `cancel all` |
 
 Notes: `1 per city` picks the store closest to the city's centre. Regions and states come from a fixed table in
-`regions.py` (a `state` column in location_map.csv overrides it). `pin` needs a `pincode` column in the map, which it
-does not have yet. Groups and schedules live in `state/bot_state.json`. Ad-hoc output older than 30 days is removed
+`regions.py` (a `state` column in location_map.csv overrides it). `pin` and `area` need the enriched map: run `python3 enrich_map.py location_map.csv location_map_enriched.csv cache.jsonl` once
+(free OpenStreetMap Nominatim, 1 request/s, about 50 min for 2,633 stores, resumable), then replace `pids/http/location_map.csv` in the private repo with the result. The bot never calls Nominatim. Groups and schedules live in `state/bot_state.json`. Ad-hoc output older than 30 days is removed
 (`ADHOC_KEEP_DAYS`). Max stores per request: `ADHOC_MAX_STORES` (default 400).
 Tests: `python3 -m unittest discover -s deploy/oracle/whatsapp/tests`.

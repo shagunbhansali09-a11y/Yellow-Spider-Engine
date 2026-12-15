@@ -56,6 +56,40 @@ class Parse(unittest.TestCase):
         self.assertEqual([x["id"] for x in r], ["900001", "900003"])
         self.assertEqual([x["id"] for x in self.sel("within 20 km 7JFJ2222+22")["stores"]], ["900001", "900003"])
 
+    def enriched(self):
+        loc = ["bandra", "bandra", "bandra", "kothrud", "baner", "connaught place", "koramangala"]
+        pin = ["400050"] * 3 + ["411038", "411045", "110001", "560034"]
+        return [dict(r, locality=l.title(), neighbourhood="", pincode=p) for r, l, p in zip(ROWS, loc, pin)]
+
+    def test_area(self):
+        rows = self.enriched()
+        r = parse.parse_request("area Bandra", rows)
+        self.assertEqual(len(r["stores"]), 3)
+        r = parse.parse_request("area Koramangala, Kothrud", rows)
+        self.assertEqual(sorted(x["city"] for x in r["stores"]), ["bangalore", "pune"])
+        self.assertTrue(parse.parse_request("area Nowhere", rows)["bad"])
+        self.assertTrue(parse.parse_request("area Bandra", ROWS)["bad"])  # map without area data
+
+    def test_pin_with_enriched_map(self):
+        rows = self.enriched()
+        self.assertEqual(len(parse.parse_request("pin 4001", rows)["stores"]), 0)
+        self.assertEqual(len(parse.parse_request("pin 400", rows)["stores"]), 3)
+        self.assertEqual(len(parse.parse_request("pune pin 41103", rows)["stores"]), 1)
+
+    def test_dense(self):
+        rows = self.enriched()
+        r = parse.parse_request("top 1 dense", rows)
+        self.assertEqual({x["locality"] for x in r["stores"]}, {"Bandra"})
+        r = parse.parse_request("top 1 dense areas per city", rows)
+        self.assertEqual(len(r["stores"]), 3 + 1 + 1 + 1)  # bandra(3), one pune area, delhi, bangalore
+        self.assertEqual(len(parse.parse_request("pune top 1 dense", rows)["stores"]), 1)
+
+    def test_dense_without_area_data_uses_grid(self):
+        rows = [dict(r) for r in ROWS]
+        rows[3]["lat"], rows[3]["lon"] = rows[4]["lat"], str(float(rows[4]["lon"]) + .002)  # both pune stores in one cell
+        r = parse.parse_request("top 1 dense", rows)
+        self.assertEqual([x["city"] for x in r["stores"]], ["pune", "pune"])
+
     def test_pin_needs_column(self):
         r = self.sel("pin 560")
         self.assertTrue(r["bad"]); self.assertEqual(r["stores"], [])

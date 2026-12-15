@@ -59,6 +59,8 @@ RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' ]+?)(?=\s+(?:pack|size|in ?stock|di
 RE_PACK = re.compile(r"\b(?:pack|size)\s+(\d+(?:\.\d+)?\s*(?:kg|g|gm|gms|ml|l|ltr|litre|liter|pcs?|pc)s?)\b", re.I)
 RE_INSTOCK = re.compile(r"\bin[ -]?stock(?: only)?\b", re.I)
 RE_DISC = re.compile(r"\bdiscount\s*(?:>|over|above|more than|at least)?\s*(\d+(?:\.\d+)?)\s*%?", re.I)
+RE_DENSE = re.compile(r"\btop\s+(\d+)\s+(?:densest|dense|dens)\s*(?:areas?|clusters?|localit(?:y|ies))?(\s+(?:per|in each|for each|each)\s+city)?\b", re.I)
+RE_AREA = re.compile(r"\bareas?\b", re.I)
 RE_XLSX = re.compile(r"\b(?:xlsx|excel)\b", re.I)
 
 
@@ -80,7 +82,9 @@ def parse_request(text, rows, groups=None, rng=None):
       ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
       prid 111, 222                                       -> only these products
       1 per city | 3 per city | random 50 | sample 50      -> sampling
-      state maharashtra | region south | pin 560           -> filters (pincode column needed for pin)
+      state maharashtra | region south | pin 560           -> filters (pin/area need the enriched map)
+      area Bandra, Koramangala                             -> named areas (locality/neighbourhood)
+      top 3 dense | top 2 dense per city                   -> the areas with the most stores
       nearest 5 6JWRCWRV+HR4 | within 10 km 6JWRCWRV+HR4  -> by distance to a plus code
       brand saffola | pack 1l | in stock | discount > 10%  -> row filters on the output CSV
       xlsx                                                 -> Excel output (one sheet per city)"""
@@ -101,8 +105,18 @@ def parse_request(text, rows, groups=None, rng=None):
     if m: rowf["pack"] = re.sub(r"\s+", "", m.group(1).lower()); notes.append(f"pack {rowf['pack']}")
     m, t = _take(RE_BRAND, t)
     if m: rowf["brand"] = m.group(1).strip().lower(); notes.append(f"brand {rowf['brand']}")
-    near = within = per = rnd = pin = None
+    near = within = per = rnd = pin = dense = None
     state = region = None
+    m, t = _take(RE_DENSE, t); dense = (int(m.group(1)), bool(m.group(2))) if m else None
+    area_terms, has_area = [], bool(RE_AREA.search(t))
+    if has_area:
+        names = {n for r in rows for n in area_names(r)}
+        low = " " + re.sub(r"[^a-z0-9 ]+", " ", t.lower()) + " "
+        low = re.sub(r"\s+", " ", low)
+        for n in sorted(names, key=len, reverse=True):
+            if f" {n} " in low:
+                area_terms.append(n); low = low.replace(f" {n} ", " ")
+        t = RE_AREA.sub(" ", low) if area_terms else t
     m, t = _take(RE_WITHIN, t); within = (float(m.group(1)), m.group(2)) if m else None
     m, t = _take(RE_NEAR, t); near = (int(m.group(1) or 1), m.group(2)) if m else None
     m, t = _take(RE_PER, t)
@@ -111,10 +125,18 @@ def parse_request(text, rows, groups=None, rng=None):
     m, t = _take(RE_REGION, t); region = m.group(1).lower().replace(" ", "") if m else None
     m, t = _take(RE_STATE, t); state = m.group(1).strip().lower() if m else None
     m, t = _take(RE_PIN, t); pin = m.group(1) if m else None
-    filtered = any(x is not None for x in (near, within, per, rnd, pin, state, region))
+    filtered = bool(area_terms) or any(x is not None for x in (near, within, per, rnd, pin, state, region, dense))
     base, unknown = parse(t, rows)
     if not base and filtered:
         base = list(rows)
+    if has_area:
+        if not any(r.get("locality") or r.get("neighbourhood") for r in rows):
+            bad.append("This location map has no area data yet (run enrich_map.py), so `area` can't work.")
+        elif not area_terms:
+            bad.append("No known area found in your message. Check the spelling, e.g. `area Bandra`.")
+        else:
+            base = [r for r in base if set(area_names(r)) & set(area_terms)]
+            notes.append("area " + ", ".join(area_terms))
     if state:
         base = [r for r in base if state_of(r).lower() == state]
         notes.append(f"state {state}")
@@ -138,6 +160,9 @@ def parse_request(text, rows, groups=None, rng=None):
         c = decode(within[1])
         base = [r for r in base if km(c, (float(r["lat"]), float(r["lon"]))) <= within[0]]
         notes.append(f"within {within[0]:g} km of {within[1]}")
+    if dense:
+        base = densest(base, dense[0], dense[1])
+        notes.append(f"top {dense[0]} dense areas" + (" per city" if dense[1] else ""))
     if per:
         base = per_city(base, per)
         notes.append(f"{per} per city")
@@ -165,3 +190,30 @@ def per_city(rows, n=1):
         else:
             out.extend(rs[int(i * len(rs) / n)] for i in range(n))
     return out
+
+
+def area_names(r):
+    """Lower-case locality / neighbourhood names of a store (from the enriched map)."""
+    return [x.strip().lower() for x in (r.get("locality", ""), r.get("neighbourhood", "")) if x and x.strip()]
+
+
+def area_key(r):
+    """Natural area of a store: its locality (or neighbourhood); a ~2 km grid cell when the map has no area data."""
+    a = (r.get("locality") or r.get("neighbourhood") or "").strip().lower()
+    return (r["city"].strip().lower(), a or f"cell {round(float(r['lat']) / 0.02)},{round(float(r['lon']) / 0.02)}")
+
+
+def densest(rows, n, per_city=False):
+    """Stores of the n areas holding the most stores (overall, or n per city)."""
+    groups = {}
+    for r in rows:
+        groups.setdefault(area_key(r), []).append(r)
+    ranked = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    if per_city:
+        seen, keep = {}, []
+        for k, v in ranked:
+            if seen.get(k[0], 0) < n:
+                seen[k[0]] = seen.get(k[0], 0) + 1; keep.append(v)
+    else:
+        keep = [v for _, v in ranked[:n]]
+    return [r for v in keep for r in v]
