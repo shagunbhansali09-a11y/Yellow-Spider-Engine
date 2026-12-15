@@ -1,12 +1,12 @@
 name: HTTP crawl
 
+# Manual runs and tests only. The daily crawl runs on a free Oracle Cloud VM (deploy/oracle),
+# so GitHub Actions is not used for long daily jobs.
 # Light crawl: plain HTTP product pages (no emulator). Each store needs only a few pages because
 # one page lists ~30 products. Traffic leaves through the home exit node so Blinkit sees an
 # Indian connection. Results go to a daily CSV in a release of the PRIVATE repo.
 
 on:
-  schedule:
-    - cron: "30 1 * * *"   # 07:00 IST daily
   workflow_dispatch:
     inputs:
       shards:

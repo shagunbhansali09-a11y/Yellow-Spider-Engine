@@ -74,6 +74,7 @@ def main():
     ap.add_argument("--exhaustive", action="store_true", help="fetch every seed even if already seen (for the planning pilot)")
     ap.add_argument("--sample", type=int, default=0, help="use N stores spread evenly over the whole list (planning pilot across cities)")
     ap.add_argument("--hubs", type=int, default=0, help="planning pilot: after the PRID pages, also fetch the K non-listed products that appear most often in carousels, to find hub pages")
+    ap.add_argument("--proxy", help="e.g. socks5h://127.0.0.1:1055 (Tailscale userspace exit node)")
     ap.add_argument("--coverage", help="append one JSON line per page: store, seed, product ids listed (for plan_seeds.py)")
     ap.add_argument("--shard", type=int, default=1)
     ap.add_argument("--shards", type=int, default=1)
@@ -93,6 +94,8 @@ def main():
     seeds = (read_list(a.seeds) if a.seeds else []) + read_list(a.prids)
     cov = open(a.coverage, "a", encoding="utf-8") if a.coverage else None
     sess = requests.Session()
+    if a.proxy:
+        sess.proxies = {"http": a.proxy, "https": a.proxy}
     stats = {"req": 0, "bytes": 0, "blocked": 0, "stores": 0, "rows": 0, "missing": 0}
     pace = {"mult": 1.0, "clean": 0}
     consecutive_fail = 0
