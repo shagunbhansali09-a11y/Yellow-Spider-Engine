@@ -141,7 +141,7 @@ class Safety(unittest.TestCase):
         os.makedirs(os.path.dirname(bot.MAP), exist_ok=True)
         with open(bot.MAP, "w", newline="") as f:
             w = csv.DictWriter(f, ["id", "plus_code", "city", "lat", "lon", "locality", "neighbourhood"]); w.writeheader(); w.writerows(ROWS)
-        bot.pending.clear()
+        bot.plans.clear(); bot.fixes.clear()
 
     def test_rewrite_is_idempotent_and_keeps_old_grammar(self):
         for s in ("region south 1 per city prid 476608 in stock", "pune prid 111 222 in stock xlsx", "mumbai brand saffola gold pack 1l",
@@ -156,13 +156,13 @@ class Safety(unittest.TestCase):
     def test_bot_end_to_end_confirm_then_queue(self):
         sent, posts = [], []
         bot.send = lambda to, t: sent.append(t); bot.post = lambda p: (posts.append(p), "w")[1]
-        bot.CONFIRM = True; bot.BRANDS.clear()
+        bot.CONFIRM = True; bot.BRANDS.clear(); bot.GEO = lambda n, h="": None; bot.SEARCH = lambda *a: []
         while not bot.jobs.empty(): bot.jobs.get()
         bot.handle_text("1", "Need saffola oats at 199 across all metros pls")
         self.assertEqual(posts[-1]["interactive"]["type"], "button")  # confirm card first, nothing queued yet
         self.assertTrue(bot.jobs.empty())
         self.assertIn("target ₹199", json.dumps(posts[-1], ensure_ascii=False))
-        bot.handle_action("1", "go")
+        bot.handle_action("1", "go:" + list(bot.plans["1"])[-1])
         job = bot.jobs.get_nowait()
         self.assertEqual((job["n"], job["target"]), (6, 199.0)); bot.CONFIRM = False
 

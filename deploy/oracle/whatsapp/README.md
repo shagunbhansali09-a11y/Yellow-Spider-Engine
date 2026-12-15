@@ -67,3 +67,10 @@ City aliases (blr, hyd, bombay, ncr...), groups (`metros`, `top 10 cities`, `all
 `same as yesterday` / `run again` (re-runs your last request). Images, voice notes and videos get a polite "type it instead" + the menu.
 An uploaded Excel/CSV of product names is matched to PRIDs through `state/catalog.csv` (learned from finished crawls); names not in it
 are listed as skipped, and if none match the names become a name filter. Run tests: `python3 -m unittest discover -s tests`.
+
+## Chat-failure fixes (places, products, Edit)
+- Places: area names match with any spacing (`santa cruz west` = Santacruz West). Anything else (Kalina, Mumbai University) is looked up with free Photon, then Nominatim as backup, cached in `state/landmarks.json`; the bot picks the nearest 1-3 stores within 5 km.
+- Products: with no product named the 116 Marico products are checked. A product or brand not in that catalog (`snackible ragi chips`, `product - ragi chips`, `search for snackible`) is looked up on Blinkit search (`psearch.py`, plain requests through the crawler's exit node, `WA_SEARCH_PROXY` to change or empty to disable), cached 24 h in `state/product_search.json`, and only the matched PRIDs are crawled. If Blinkit refuses the search the bot says so; it does not work around it. The search page parser (`/prn/<slug>/prid/<id>` links) is untested against live Blinkit.
+- Edit: tapping Edit then replying merges the reply into the plan (new place replaces the place, new product replaces the product). Plans live 15 minutes (`WA_PLAN_TTL`); an old plan stays valid until used, cancelled or expired.
+- ETA = stores x products x seconds per item (1.1 default, `ADHOC_SEC_PER_ITEM`, refined from finished runs). Job IDs are IST. No backticks are ever sent.
+- Tests: `python3 -m unittest discover -s tests` (offline; Photon and Blinkit answers are fixtures in `tests/fixtures`).

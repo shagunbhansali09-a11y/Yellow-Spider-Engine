@@ -207,7 +207,8 @@ class Bot(unittest.TestCase):
         self.posts = []
         bot.send = lambda to, text: self.sent.append(text)
         bot.post = lambda payload: (self.posts.append(payload), "wamid.%d" % len(self.posts))[1]
-        bot.pending.clear(); bot.CONFIRM = False
+        bot.plans.clear(); bot.fixes.clear(); bot.CONFIRM = False
+        bot.GEO = lambda n, h="": None; bot.SEARCH = lambda q, la=None, lo=None: []  # offline by default
         bot.refresh_map = lambda: None
         os.makedirs(os.path.dirname(bot.MAP), exist_ok=True)
         with open(bot.MAP, "w", newline="") as f:
@@ -216,10 +217,15 @@ class Bot(unittest.TestCase):
         for k in ("last", "favs", "msgspec"): bot.DB.d[k].clear()
         while not bot.jobs.empty(): bot.jobs.get()
 
-    def test_help_mentions_everything(self):
+    def test_help_is_progressive(self):
         bot.handle_text("1", "help")
+        card = self.posts[-1]; self.assertEqual(btn_ids(card), ["h:loc", "h:filt", "h:sched"])
+        self.assertLess(len(card["interactive"]["body"]["text"]), 600)  # short quick start, not a wall of text
+        allsheets = ""
+        for i in btn_ids(card):
+            bot.handle_action("1", i); allsheets += self.sent[-1]
         for w in ("1 per city", "prid", "brand", "discount", "xlsx", "save", "every day", "progress", "cancel", "nearest"):
-            self.assertIn(w, self.sent[-1])
+            self.assertIn(w, allsheets)
 
     def test_queue_job_with_filters(self):
         bot.handle_text("1", "pune prid 111 222 in stock xlsx")
@@ -248,7 +254,8 @@ class Bot(unittest.TestCase):
         bot.MAX_STORES = 3
         bot.handle_text("1", "1 per city 1 per city mumbai pune delhi bangalore")
         self.assertIn("Too many", self.sent[-1]); bot.MAX_STORES = 400
-        bot.handle_text("1", "xyz"); self.assertIn("No known locations", self.sent[-1])
+        bot.handle_text("1", "xyz"); self.assertIn("couldn't find any Blinkit products matching 'xyz'", self.sent[-1])  # never a location error
+        bot.handle_text("1", "6JWRCWRV+HR4"); self.assertIn("No known locations", self.sent[-1])
         self.assertEqual(self.posts[-1]["interactive"]["type"], "list")  # quick picks offered
 
     def test_progress_and_idle(self):
@@ -266,14 +273,16 @@ class Bot(unittest.TestCase):
 
 
 def btn_ids(p): return [b["reply"]["id"] for b in p["interactive"]["action"]["buttons"]]
-def row_ids(p): return [r["id"] for r in p["interactive"]["action"]["sections"][0]["rows"]]
+def row_ids(p): return [r["id"] for s in p["interactive"]["action"]["sections"] for r in s["rows"]]
+def last_plan(sender): return list(bot.plans[sender].values())[-1]
+def go(sender="1"): bot.handle_action(sender, "go:" + list(bot.plans[sender])[-1])
 
 
 class Voice(unittest.TestCase):
     def test_users_and_greeting(self):
         u = voice.parse_users("+91 98111:Asha Rao, 919222:Ravi,919333")
         self.assertEqual(u, {"9198111": "Asha Rao", "919222": "Ravi", "919333": ""})
-        self.assertEqual(voice.greeting("Asha", 9), "Good morning, Asha"); self.assertEqual(voice.greeting("", 20), "Good evening")
+        self.assertEqual(voice.greeting("Asha", 9), "Hi Asha"); self.assertEqual(voice.greeting("", 3), "Hi")  # never "Good morning" at 3 a.m.
 
     def test_brands_field(self):
         self.assertEqual(voice.parse_brands("919111:Asha:Saffola, 919222:Ravi,919333::X Y,919444:Z:"), {"919111": "Saffola", "919333": "X Y"})
@@ -284,14 +293,17 @@ class Voice(unittest.TestCase):
         self.assertEqual(voice.fmt_dur(340), "5m 40s"); self.assertEqual(voice.fmt_dur(4000), "1h 6m")
 
     def test_eta_scales_with_products(self):
-        self.assertGreater(voice.eta_seconds(10, 0), voice.eta_seconds(10, 5)); self.assertEqual(voice.eta_seconds(10, 0, 10), 100)
+        self.assertGreater(voice.eta_seconds(10, 0), voice.eta_seconds(10, 5))
+        self.assertAlmostEqual(voice.eta_seconds(1, 116), 129, delta=5)  # 1 store x 116 products is about 2 minutes
+        self.assertAlmostEqual(voice.eta_seconds(1, 3), 5, delta=1)  # 1 store x 3 products is about 5 seconds
+        self.assertAlmostEqual(voice.eta_seconds(2, 10, 1.0) - voice.ETA_OVERHEAD, 20, delta=1)
 
     def test_payload_limits(self):
         p = voice.buttons("1", "x", [("a", "A very long button title indeed"), ("b", "B"), ("c", "C"), ("d", "D")])
         self.assertEqual(len(p["interactive"]["action"]["buttons"]), 3)
         self.assertLessEqual(len(p["interactive"]["action"]["buttons"][0]["reply"]["title"]), 20)
         m = voice.menu("1", "Asha", 9)
-        self.assertLessEqual(len(row_ids(m)), 10); self.assertIn("Good morning, Asha", m["interactive"]["body"]["text"])
+        self.assertLessEqual(len(row_ids(m)), 10); self.assertIn("Hi Asha, *Yellow Spider* here", m["interactive"]["body"]["text"])
 
     def test_did_you_mean(self):
         self.assertEqual(voice.suggest("bandar and mumbi 1 per city", ["bandra", "mumbai"]), [("bandar", "bandra"), ("mumbi", "mumbai")])
@@ -369,27 +381,31 @@ class Flows(unittest.TestCase):
 
     def test_confirm_then_start(self):
         bot.handle_text("1", "pune prid 111 222")
-        p = self.posts[-1]; self.assertEqual(btn_ids(p), ["go", "edit", "x"])
+        p = self.posts[-1]; self.assertEqual([b.split(":")[0] for b in btn_ids(p)], ["go", "edit", "x"])
         txt = p["interactive"]["body"]["text"]; self.assertIn("2 stores", txt); self.assertIn("2 products", txt); self.assertTrue(bot.jobs.empty())
-        bot.handle_action("1", "go"); job = bot.jobs.get_nowait(); self.assertEqual(job["n"], 2)
+        go(); job = bot.jobs.get_nowait(); self.assertEqual(job["n"], 2)
         self.assertEqual(job["title"], "Pune"); self.assertEqual(bot.DB.d["last"]["1"]["spec"], "pune prid 111 222")
 
-    def test_edit_cancel_and_expiry(self):
-        bot.handle_text("1", "pune"); bot.handle_action("1", "x")
+    def test_cancel_and_expiry(self):
+        bot.handle_text("1", "pune"); pid = list(bot.plans["1"])[-1]; bot.handle_action("1", "x:" + pid)
         self.assertTrue(bot.jobs.empty()); self.assertIn("Nothing started", self.sent[-1])
-        bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
-        bot.handle_text("1", "pune"); bot.pending["1"]["t"] -= 4000; bot.handle_action("1", "go"); self.assertIn("expired", self.sent[-1])
-        bot.handle_text("1", "pune"); bot.handle_action("1", "edit"); self.assertIn("pune", self.sent[-1])
+        bot.handle_action("1", "go:" + pid); self.assertIn("older than 15 minutes", self.sent[-1])  # cancelled plans are gone
+        bot.handle_text("1", "pune"); pid = list(bot.plans["1"])[-1]
+        bot.plans["1"][pid]["t"] -= 14 * 60; bot.handle_action("1", "go:" + pid)  # 14 minutes old still works
+        self.assertEqual(bot.jobs.get_nowait()["n"], 2)
+        bot.handle_text("1", "pune"); pid = list(bot.plans["1"])[-1]
+        bot.plans["1"][pid]["t"] -= 16 * 60; bot.handle_action("1", "go:" + pid); self.assertIn("older than 15 minutes", self.sent[-1])
+        self.assertTrue(bot.jobs.empty())
 
     def test_default_brand(self):
         bot.BRANDS["1"] = "Saffola"
         try:
             bot.handle_text("1", "pune"); self.assertIn("brand saffola (your default)", self.posts[-1]["interactive"]["body"]["text"])
-            bot.handle_action("1", "go"); self.assertEqual(json.load(open(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json"))), {"brand": "saffola"})
+            go(); self.assertEqual(json.load(open(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json"))), {"brand": "saffola"})
             self.assertEqual(bot.DB.d["last"]["1"]["spec"], "pune")  # stored without the default, so edits to it apply later
-            bot.handle_text("1", "pune brand fortune"); bot.handle_action("1", "go")
+            bot.handle_text("1", "pune brand fortune"); go()
             self.assertEqual(json.load(open(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json"))), {"brand": "fortune"})
-            bot.handle_text("1", "pune all brands"); bot.handle_action("1", "go")
+            bot.handle_text("1", "pune all brands"); go()
             self.assertFalse(os.path.exists(os.path.join(bot.jobs.get_nowait()["dir"], "rowfilter.json")))
         finally:
             bot.BRANDS.clear()
@@ -400,24 +416,24 @@ class Flows(unittest.TestCase):
     def test_did_you_mean_flow(self):
         bot.handle_text("1", "punee 1 per city"); self.assertTrue(bot.jobs.empty())
         self.assertIn("Pune", self.posts[-1]["interactive"]["body"]["text"]); self.assertEqual(btn_ids(self.posts[-1]), ["fix:y", "fix:n"])
-        bot.handle_action("1", "fix:y"); self.assertEqual(btn_ids(self.posts[-1]), ["go", "edit", "x"])
-        self.assertEqual(bot.pending["1"]["spec"], "pune 1 per city")
-        bot.handle_text("1", "puneee"); bot.handle_action("1", "fix:n"); self.assertIn("spelling", self.sent[-1])
+        bot.handle_action("1", "fix:y"); self.assertEqual([b.split(":")[0] for b in btn_ids(self.posts[-1])], ["go", "edit", "x"])
+        self.assertEqual(last_plan("1")["spec"], "pune 1 per city")
+        bot.handle_text("1", "punee"); bot.handle_action("1", "fix:n"); self.assertIn("spelling", self.sent[-1])
 
     def test_quick_picks_and_cities(self):
         bot.handle_action("1", "m:new"); self.assertIn("q:1 per city", row_ids(self.posts[-1]))
         bot.handle_action("1", "m:cities"); self.assertEqual(row_ids(self.posts[-1])[0], "q:mumbai")
-        bot.handle_action("1", "q:pune"); self.assertEqual(btn_ids(self.posts[-1]), ["go", "edit", "x"])
+        bot.handle_action("1", "q:pune"); self.assertEqual([b.split(":")[0] for b in btn_ids(self.posts[-1])], ["go", "edit", "x"])
 
     def test_again_favourites_and_reply_context(self):
         bot.handle_text("1", "again"); self.assertIn("Nothing to repeat", self.sent[-1])
         bot.DB.d["last"]["1"] = {"spec": "pune", "summary": "SUMMARY"}
         bot.handle_text("1", "last"); self.assertEqual(self.sent[-1], "SUMMARY")
-        bot.handle_text("1", "again"); self.assertEqual(bot.pending["1"]["spec"], "pune")
+        bot.handle_text("1", "again"); self.assertEqual(last_plan("1")["spec"], "pune")
         bot.handle_text("1", "⭐"); self.assertIn("favourite 1", self.sent[-1]); bot.handle_text("1", "fav"); self.assertEqual(bot.DB.d["favs"]["1"], ["pune"])
         bot.handle_text("1", "favs"); self.assertEqual(row_ids(self.posts[-1]), ["f:1"])
-        bot.handle_action("1", "f:1"); self.assertEqual(bot.pending["1"]["spec"], "pune")
-        bot.DB.remember_msg("wamid.OLD", "delhi"); bot.handle_text("1", "again", ctx="wamid.OLD"); self.assertEqual(bot.pending["1"]["spec"], "delhi")
+        bot.handle_action("1", "f:1"); self.assertEqual(last_plan("1")["spec"], "pune")
+        bot.DB.remember_msg("wamid.OLD", "delhi"); bot.handle_text("1", "again", ctx="wamid.OLD"); self.assertEqual(last_plan("1")["spec"], "delhi")
         bot.handle_text("1", "fav 9"); self.assertIn("No such", self.sent[-1])
 
     def test_done_message_and_files(self):
@@ -437,7 +453,7 @@ class Flows(unittest.TestCase):
         bot.send_document = lambda *a, **k: "w"
         job = dict(sender="1", jid="J2", n=3, xlsx=False, city={}, ids=[], labels={}, spec="x", title="3 stores", n_prids=0)
         bot.finish_ok(job, 60, os.path.join(TMP, "missing.csv"), "")
-        self.assertIn("3 stores crawled", self.sent[-1])
+        self.assertIn("3 stores checked", self.sent[-1])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Turn a WhatsApp text into store ids. Pure functions, no network."""
 import csv, random, re
+import places
 from olc import decode, km
 from regions import region_of, state_of
 
@@ -55,7 +56,11 @@ RE_RANDOM = re.compile(r"\b(?:random|sample)\s*(\d+)\b", re.I)
 RE_STATE = re.compile(r"\bstate\s+([a-z&]+(?: [a-z&]+)?)", re.I)
 RE_REGION = re.compile(r"\bregion\s+(north ?east|north|south|east|west|central)\b", re.I)
 RE_PIN = re.compile(r"\bpin(?:code)?s?\s*(?:prefix|starting(?: with)?|starts? with)?\s*(\d{2,6})\b", re.I)
-RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' |]+?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|near|within|\d+\s*per)\b|$)", re.I)
+STOP = r"(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|near|within|nearest|top|area|brand|place|product|unk|target|\d+\s*per)"
+RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' |]+?)(?=\s+" + STOP + r"\b|$)", re.I)
+RE_PLACE = re.compile(r"\bplace\s+([a-z0-9][a-z0-9&'. -]*?)(?=\s+" + STOP + r"\b|$)", re.I)
+RE_PRODUCT = re.compile(r"\bproduct\s+([a-z0-9][a-z0-9&'. -]*?)(?=\s+" + STOP + r"\b|$)", re.I)
+RE_UNK = re.compile(r"\bunk\s+([a-z0-9][a-z0-9&'. -]*?)(?=\s+" + STOP + r"\b|$)", re.I)
 RE_PACK = re.compile(r"\b(?:pack|size)\s+(\d+(?:\.\d+)?\s*(?:kg|g|gm|gms|ml|l|ltr|litre|liter|pcs?|pc)s?)\b", re.I)
 RE_INSTOCK = re.compile(r"\bin[ -]?stock(?: only)?\b", re.I)
 RE_DISC = re.compile(r"\bdiscount\s*(?:>|over|above|more than|at least)?\s*(\d+(?:\.\d+)?)\s*%?", re.I)
@@ -79,7 +84,7 @@ def expand_groups(text, groups):
     return text
 
 
-def parse_request(text, rows, groups=None, rng=None, geocode=None):
+def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None):
     """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad, target).
     Grammar (all optional, any order):
       ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
@@ -88,6 +93,8 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
       state maharashtra | region south | pin 560           -> filters (pin/area need the enriched map)
       area Bandra, Koramangala                             -> named areas (locality/neighbourhood)
       top 3 dense | top 2 dense per city                   -> the areas with the most stores
+      place kalina mumbai                                  -> the nearest 1-3 stores (within 5 km) of a landmark, via free geocoding
+      product snackible ragi chips | unk <text>            -> look the product up on Blinkit search (unk: place or product, whichever fits)
       nearest 5 6JWRCWRV+HR4 | within 10 km 6JWRCWRV+HR4  -> by distance to a plus code
       brand saffola | pack 1l | in stock | discount > 10%  -> row filters on the output CSV
       target 199                                           -> report the share of listings priced at ₹199
@@ -95,6 +102,9 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     rng = rng or random
     t = expand_groups(text, groups)
     notes, bad = [], []
+    m, t = _take(RE_PLACE, t); place = m.group(1).strip() if m else None
+    m, t = _take(RE_PRODUCT, t); prod_q = m.group(1).strip() if m else None
+    m, t = _take(RE_UNK, t); unk = m.group(1).strip() if m else None
     m, t = _take(RE_PRID, t)
     prids = re.findall(r"\d+", m.group(1)) if m else []
     if prids:
@@ -117,13 +127,8 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     m, t = _take(RE_DENSE, t); dense = (int(m.group(1)), bool(m.group(2))) if m else None
     area_terms, has_area = [], bool(RE_AREA.search(t))
     if has_area:
-        names = {n for r in rows for n in area_names(r)}
-        low = " " + re.sub(r"[^a-z0-9 ]+", " ", t.lower()) + " "
-        low = re.sub(r"\s+", " ", low)
-        for n in sorted(names, key=len, reverse=True):
-            if f" {n} " in low:
-                area_terms.append(n); low = low.replace(f" {n} ", " ")
-        t = RE_AREA.sub(" ", low) if area_terms else t
+        area_terms, rest = places.find_names(RE_AREA.sub(" ", t), {n for r in rows for n in area_names(r)})
+        if area_terms: t = rest
     lm = None
     m, t = _take(RE_LM1, t)
     if m: lm = (m.group(1).strip(), float(m.group(2)))
@@ -145,15 +150,15 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     m, t = _take(RE_REGION, t); region = m.group(1).lower().replace(" ", "") if m else None
     m, t = _take(RE_STATE, t); state = m.group(1).strip().lower() if m else None
     m, t = _take(RE_PIN, t); pin = m.group(1) if m else None
-    filtered = bool(area_terms) or any(x is not None for x in (near, within, per, rnd, pin, state, region, dense, lm))
+    filtered = bool(area_terms or place or unk) or any(x is not None for x in (near, within, per, rnd, pin, state, region, dense, lm))
     base, unknown = parse(t, rows)
     if not base and filtered:
         base = list(rows)
     if has_area:
         if not any(r.get("locality") or r.get("neighbourhood") for r in rows):
-            bad.append("This location map has no area data yet (run enrich_map.py), so `area` can't work.")
+            bad.append("This location map has no area data yet (run enrich_map.py), so area can't work.")
         elif not area_terms:
-            bad.append("No known area found in your message. Check the spelling, e.g. `area Bandra`.")
+            bad.append("No known area found in your message. Check the spelling, e.g. area Bandra.")
         else:
             base = [r for r in base if set(area_names(r)) & set(area_terms)]
             notes.append("area " + ", ".join(area_terms))
@@ -165,7 +170,7 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
         notes.append(f"region {region}")
     if pin:
         if not any(r.get("pincode") for r in rows):
-            bad.append("This location map has no pincode column yet, so `pin` filters can't work.")
+            bad.append("This location map has no pincode column yet, so pin filters can't work.")
         base = [r for r in base if (r.get("pincode") or "").startswith(pin)]
         notes.append(f"pin {pin}*")
     for code, k in ((near and near[1], None), (within and within[1], None)):
@@ -187,10 +192,48 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
         hint = {r["city"].strip().lower() for r in base}
         hit = geocode(lm[0], hint.copy().pop() if len(hint) == 1 and len(base) != len(rows) else "") if geocode else None
         if not hit:
-            bad.append(f"Couldn't find landmark \"{lm[0]}\". Try adding the city, e.g. `near Phoenix Mall mumbai {lm[1]:g} km`.")
+            bad.append(f"Couldn't find landmark \"{lm[0]}\". Try adding the city, e.g. near Phoenix Mall mumbai {lm[1]:g} km.")
         else:
             base = [r for r in base if km(hit[:2], (float(r["lat"]), float(r["lon"]))) <= lm[1]]
             notes.append(f"within {lm[1]:g} km of {lm[0]} ({hit[2].split(',')[0]}, {hit[2].split(',')[-3].strip() if hit[2].count(',') > 3 else ''})".replace(", )", ")"))
+    place_note = None
+    if (place or unk) and not bad:
+        q, hit = place or unk, None
+        hint = {r["city"].strip().lower() for r in base}
+        hint = hint.pop() if len(hint) == 1 and len(base) != len(rows) else ""
+        if geocode:
+            ws = q.split()
+            for k in range(len(ws)):  # the full phrase first, then without its leading words (min. 2 words)
+                cand = " ".join(ws[k:])
+                if k and len(ws) - k < 2: break
+                hit = geocode(cand, "" if hint in cand.lower() else hint)
+                if hit and (place or places.plausible(cand, hit[2])): break
+                hit = None
+        if hit:
+            near_ = sorted(((km(hit[:2], (float(r["lat"]), float(r["lon"]))), r) for r in base), key=lambda x: x[0])
+            pick = [r for d, r in near_ if d <= PLACE_KM][:PLACE_MAX] or [r for d, r in near_[:1] if d <= PLACE_FAR_KM]
+            if not pick:
+                bad.append(f"No Blinkit store within {PLACE_FAR_KM:g} km of {q.title()}.")
+            else:
+                base = pick
+                label = q.title() + ("" if hint and hint in q.lower() else f", {pick[0]['city'].strip().title()}")
+                place_note = f"Near {label} (nearest {len(pick)} store{'s' if len(pick) != 1 else ''})"
+                notes.append(place_note)
+        elif place:
+            bad.append(f"I couldn't find \"{q}\" on the map. Try adding the city, e.g. {q} mumbai.")
+        else:
+            prod_q = unk  # not a place after all: it is a product
+    products = []
+    if prod_q and not bad:
+        la, lo = (float(base[0]["lat"]), float(base[0]["lon"])) if base and len(base) != len(rows) else (None, None)
+        res = psearch(prod_q, la, lo) if psearch else None
+        if res == "blocked":
+            bad.append("I couldn't reach Blinkit search just now. Try again in a minute, or send a PRID, e.g. prid 476608.")
+        elif not res:
+            bad.append(f"I couldn't find any Blinkit products matching '{prod_q}'. Try a shorter product name or send a PRID.")
+        else:
+            products = res; prids = list(dict.fromkeys(prids + [x["prid"] for x in res]))
+            notes.append(f"{len(res)} matching product{'s' if len(res) != 1 else ''}")
     if per:
         base = per_city(base, per)
         notes.append(f"{per} per city")
@@ -202,7 +245,10 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     order = {r["id"]: i for i, r in enumerate(rows)}
     base = sorted({r["id"]: r for r in base}.values(), key=lambda r: order[r["id"]])
     return {"stores": base, "unknown": unknown, "prids": prids, "xlsx": xlsx, "rowfilter": rowf,
-            "notes": notes, "bad": bad, "target": target}
+            "notes": notes, "bad": bad, "target": target, "products": products, "place": place_note}
+
+
+PLACE_KM, PLACE_MAX, PLACE_FAR_KM = 5.0, 3, 15.0
 
 
 def per_city(rows, n=1):
