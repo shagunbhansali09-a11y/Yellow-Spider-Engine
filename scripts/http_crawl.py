@@ -8,13 +8,13 @@ same store already listed it, so a store needs far fewer pages than PRIDs.
 STORES: lines "<location id> <lat> <lon>". PRIDS: one PRID per line (# comments ok); order = seed priority.
 Only identifies itself with the default requests User-Agent; paces with jitter; backs off on 403/429.
 """
-import argparse, csv, json, random, re, sys, time
+import argparse, csv, json, os, random, re, sys, time
 from datetime import datetime, timedelta, timezone
 
 import requests
 
-URL = "https://blinkit.com/prn/x/prid/{}"
-CART = re.compile(r'"cart_item":(\{[^{}]*\})')
+URL = os.environ.get("BLINKIT_URL", "https://blinkit.com/prn/x/prid/{}")
+CART = re.compile(rb'"cart_item":(\{[^{}]*\})')  # bytes: skip decoding the ~550 KB page to str
 FIELDS = ["date", "time", "location_id", "lat", "lon", "merchant_id", "product_id", "name", "unit",
           "price", "mrp", "inventory", "brand", "seed_prid"]
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -25,7 +25,9 @@ def read_list(path):
         return [l.split("#")[0].strip() for l in f if l.split("#")[0].strip()]
 
 
-def parse(html):
+def parse(html):  # html: bytes or str
+    if isinstance(html, str):
+        html = html.encode()
     out = {}
     for m in CART.finditer(html):
         try:
@@ -36,6 +38,41 @@ def parse(html):
         if pid:
             out[(str(d.get("merchant_id", "")), pid)] = d
     return out
+
+
+def _path(d, k):
+    return os.path.join(d, re.sub(r"[^\w.-]", "_", k))
+
+
+def _read(d, k):
+    try:
+        with open(_path(d, k), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _write(d, k, text):  # atomic: concurrent workers never see half a file
+    tmp = f"{_path(d, k)}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, _path(d, k))
+
+
+def _fresh(d, merchant, ttl):
+    p = _path(d, f"m-{merchant}")
+    try:
+        if time.time() - os.path.getmtime(p) > ttl:
+            return None
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def own_m(rows):
+    from collections import Counter
+    return Counter(r["merchant_id"] for r in rows).most_common(1)[0][0]
 
 
 class Blocked(Exception):
@@ -50,9 +87,9 @@ def fetch(sess, prid, lat, lon, stats, pace):
         stats["bytes"] += int(r.headers.get("Content-Length") or len(r.content) // 9)
         if r.status_code == 200:
             pace["clean"] += 1
-            if pace["clean"] >= 40 and pace["mult"] > 1.0:  # recover slowly after 40 clean pages
-                pace["mult"] = max(1.0, pace["mult"] * 0.8); pace["clean"] = 0
-            return r.text
+            if pace["clean"] >= 40:  # 40 clean pages in a row: recover from backoff, then ease down to the floor
+                pace["mult"] = max(pace["floor"], pace["mult"] * 0.8); pace["clean"] = 0
+            return r.content
         if r.status_code in (403, 429) or r.status_code >= 500:
             stats["blocked"] += 1
             pace["mult"] = min(pace["mult"] * 2, 6.0)  # slow down for the rest of this job
@@ -61,7 +98,7 @@ def fetch(sess, prid, lat, lon, stats, pace):
             time.sleep(wait + random.uniform(0, 10))
             wait *= 2
             continue
-        return ""  # 404 etc: product not listed
+        return b""  # 404 etc: product not listed
     raise Blocked(prid)
 
 
@@ -80,6 +117,9 @@ def main():
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--limit-stores", type=int, default=0)
     ap.add_argument("--delay", type=float, default=3.0, help="mean seconds between requests (jitter 0.5x-1.5x)")
+    ap.add_argument("--merchant-cache", help="shared dir: stores served by the same merchant_id reuse one crawl (prices are per merchant, not per lat/lon)")
+    ap.add_argument("--merchant-ttl", type=int, default=1800, help="seconds a cached merchant crawl stays valid")
+    ap.add_argument("--min-mult", type=float, default=1.0, help="adaptive pace floor: delay multiplier may fall from 1.0 to this while all responses are 200 (default 1.0 = off)")
     ap.add_argument("--keep-all-brands", action="store_true", help="also keep products that are not in the PRID list (any brand)")
     a = ap.parse_args()
 
@@ -96,8 +136,11 @@ def main():
     sess = requests.Session()
     if a.proxy:
         sess.proxies = {"http": a.proxy, "https": a.proxy}
-    stats = {"req": 0, "bytes": 0, "blocked": 0, "stores": 0, "rows": 0, "missing": 0}
-    pace = {"mult": 1.0, "clean": 0}
+    stats = {"req": 0, "bytes": 0, "blocked": 0, "stores": 0, "rows": 0, "missing": 0, "shared": 0}
+    pace = {"mult": 1.0, "clean": 0, "floor": a.min_mult}
+    mc = a.merchant_cache
+    if mc:
+        os.makedirs(mc, exist_ok=True)
     consecutive_fail = 0
     stopped = False
     with open(a.out, "w", newline="", encoding="utf-8") as f:
@@ -105,7 +148,11 @@ def main():
         w.writeheader()
         for sid, lat, lon in stores:
             seen, rows, hub_log = set(), [], []
+            shared = None
             try:
+                known = _read(mc, f"s-{sid}") if mc else None  # earlier run: this store's merchant
+                if known and (shared := _fresh(mc, known, a.merchant_ttl)) is not None:
+                    seen = set(wanted)
                 for seed in seeds:
                     if not a.exhaustive and not wanted - seen:
                         break  # every PRID on the list was seen at this store
@@ -118,6 +165,9 @@ def main():
                     own = next((m for (m, p) in items if p == seed), None)
                     if own is None:
                         own = max({m for m, _ in items} or {""}, key=lambda m: sum(1 for k in items if k[0] == m))
+                    if mc and own and shared is None and not a.exhaustive and not a.hubs:
+                        _write(mc, f"s-{sid}", own)
+                        shared = _fresh(mc, own, a.merchant_ttl)  # another store already crawled this merchant
                     hub_log.append({p for (m, p) in items if m == own})
                     if cov:
                         cov.write(json.dumps({"store": sid, "seed": seed, "pids": sorted({p for (m, p) in items if m == own})}) + "\n")
@@ -134,6 +184,8 @@ def main():
                                      "price": d.get("price", ""), "mrp": d.get("mrp", ""),
                                      "inventory": d.get("inventory", ""), "brand": brand, "seed_prid": seed})
                     consecutive_fail = 0
+                    if shared is not None:
+                        break
                 if a.hubs:
                     cnt = {}
                     for line in hub_log:
@@ -157,6 +209,12 @@ def main():
                     w.writerows(rows); stopped = True; break
             except requests.RequestException as e:
                 print(f"store {sid}: {e}", file=sys.stderr, flush=True)
+            if shared is not None:
+                stats["shared"] += 1
+                rows = [dict(r, location_id=sid, lat=lat, lon=lon) for r in shared]
+            elif mc and rows and not stopped:
+                m = own_m(rows)
+                _write(mc, f"m-{m}", json.dumps([r for r in rows if r["merchant_id"] == m]))
             uniq = {(r["merchant_id"], r["product_id"]): r for r in rows}
             w.writerows(uniq.values()); f.flush()
             stats["stores"] += 1; stats["rows"] += len(uniq)

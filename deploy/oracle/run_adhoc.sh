@@ -19,7 +19,7 @@ w="${ADHOC_WORKERS:-6}"; n="$(wc -l < "$jd/stores.txt")"; [ "$n" -lt "$w" ] && w
 pids=()
 for i in $(seq 1 "$w"); do
   ./venv/bin/python engine/scripts/http_crawl.py --stores "$jd/stores.txt" --prids "$jd/prids.txt" $seedarg \
-    --out "$out/rows-$i.csv" --shard "$i" --shards "$w" --delay "${ADHOC_DELAY:-1.2}" \
+    --out "$out/rows-$i.csv" --shard "$i" --shards "$w" --delay "${ADHOC_DELAY:-1.2}" --merchant-cache "$out/mc" --min-mult "${ADHOC_MIN_MULT:-1.0}" \
     --proxy socks5h://127.0.0.1:1055 > "$out/log-$i.txt" 2>&1 &
   pids+=($!)
 done
