@@ -10,6 +10,8 @@ api="https://api.github.com/repos/$PRIVATE_REPO"
 for f in prids.txt seeds.txt; do
   curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "$api/contents/pids/http/$f" -o "$jd/$f" || : > "$jd/$f"
 done
+# product filter from WhatsApp ("prid 1, 2"): crawl only those, no seed pages
+if [ -s "$jd/prids.custom" ]; then cp "$jd/prids.custom" "$jd/prids.txt"; : > "$jd/seeds.txt"; fi
 seedarg=""; [ -s "$jd/seeds.txt" ] && seedarg="--seeds $jd/seeds.txt"
 c="$(curl -s --max-time 30 -x socks5h://127.0.0.1:1055 https://ipinfo.io/country | tr -cd 'A-Z' | head -c 2)"
 [ "$c" = "IN" ] || { echo "Not an Indian connection ($c). Is the home PC on?"; exit 1; }
@@ -26,6 +28,11 @@ f="$out/adhoc-$jid.csv"; first=1
 for r in "$out"/rows-*.csv; do [ -f "$r" ] || continue
   if [ "$first" = 1 ]; then cat "$r" > "$f"; first=0; else tail -n +2 "$r" >> "$f"; fi; done
 [ -s "$f" ] || { echo "no rows produced (exit $rc)"; exit "${rc/0/1}"; }
+# row filters from WhatsApp (brand / pack / in stock / discount), applied before upload
+if [ -s "$jd/rowfilter.json" ]; then
+  python3 whatsapp/analysis.py filter "$f" "$f.tmp" "$jd/rowfilter.json" && mv "$f.tmp" "$f"
+  [ "$(wc -l < "$f")" -gt 1 ] || { echo "no rows matched the filters"; exit 1; }
+fi
 tag="adhoc-$jid"
 curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" "$api/releases" -d "{\"tag_name\":\"$tag\",\"name\":\"$tag\"}" > /dev/null 2>&1 || true
 rel="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/releases/tags/$tag")"

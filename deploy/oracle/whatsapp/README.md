@@ -2,7 +2,7 @@
 
 Message the bot number from your phone: location IDs (`900001`), plus codes (`6JWRCWRV+HR4`) and/or city names
 (`thiruvananthapuram` = all its stores). The bot replies "Started", then "Finished" with a link to the CSV (a private
-release in Yellow-Spider-Private). `status` and `help` also work. Only numbers in `WA_ALLOWED` are answered;
+release in Yellow-Spider-Private). `help` lists everything. Only numbers in `WA_ALLOWED` are answered;
 every webhook call is checked with the Meta app secret signature.
 
 Does not clash with the daily run: own output folder, own lock (one ad-hoc job at a time, others queue), only
@@ -27,3 +27,25 @@ Meta's 24 h window, which are free. Uses the official Cloud API only.
 9. From your phone, message the test number: `help`.
 
 Note: with the test number, messaging works only to numbers you added in step 2.
+
+
+## Commands (all plain rules, no AI at runtime)
+Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in stock xlsx`.
+
+| Kind | Examples |
+|---|---|
+| Sampling | `1 per city`, `3 per city`, `random 50`, `state maharashtra`, `region south`, `pin 560`, `nearest 5 <pluscode>`, `within 10 km <pluscode>` |
+| Areas | `area Bandra`, `area Koramangala, Indiranagar`, `pin 560`, `top 5 dense`, `top 2 dense per city` (needs the enriched map; `top N dense` falls back to ~2 km grid cells without it) |
+| Landmark | `near Phoenix Mall mumbai 3 km`, `2 km of Phoenix Mall pune` (looked up once on OpenStreetMap, cached in `state/landmarks.json`; adding the city avoids the wrong mall) |
+| Products | `prid 12345, 67890` crawls only those (minutes, not a full pass) |
+| Row filters | `brand saffola`, `pack 1l`, `in stock`, `discount > 10%` (applied to the CSV before upload) |
+| Output | CSV link + text summary (in-stock %, average price, cheapest/costliest store); add `xlsx` for an Excel file, one sheet per city (needs `python3-openpyxl`, installed by setup_whatsapp.sh) |
+| Groups | `save north = delhi, noida, gurugram`, `crawl north`, `groups`, `delete north` |
+| Schedules | `every day 9am north`, `schedules`, `unschedule 2` (IST; a slot missed by over an hour is skipped) |
+| Runs | `status`, `progress` (stores done, ETA), `cancel`, `cancel all` |
+
+Notes: `1 per city` picks the store closest to the city's centre. Regions and states come from a fixed table in
+`regions.py` (a `state` column in location_map.csv overrides it). `pin` and `area` need the enriched map: run `python3 enrich_map.py location_map.csv location_map_enriched.csv cache.jsonl` once
+(free OpenStreetMap Nominatim, 1 request/s, about 50 min for 2,633 stores, resumable), then replace `pids/http/location_map.csv` in the private repo with the result. The bot never calls Nominatim. Groups and schedules live in `state/bot_state.json`. Ad-hoc output older than 30 days is removed
+(`ADHOC_KEEP_DAYS`). Max stores per request: `ADHOC_MAX_STORES` (default 400).
+Tests: `python3 -m unittest discover -s deploy/oracle/whatsapp/tests`.
