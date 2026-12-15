@@ -74,3 +74,12 @@ are listed as skipped, and if none match the names become a name filter. Run tes
 - Edit: tapping Edit then replying merges the reply into the plan (new place replaces the place, new product replaces the product). Plans live 15 minutes (`WA_PLAN_TTL`); an old plan stays valid until used, cancelled or expired.
 - ETA = stores x products x seconds per item (1.1 default, `ADHOC_SEC_PER_ITEM`, refined from finished runs). Job IDs are IST. No backticks are ever sent.
 - Tests: `python3 -m unittest discover -s tests` (offline; Photon and Blinkit answers are fixtures in `tests/fixtures`).
+
+## Finding PRIDs (no Blinkit search)
+Blinkit's `/s/` search is blocked for us and is never called. Product text -> PRID goes through `prindex.py`:
+1. **Local index** `state/prindex.json` (slug from `/prn/<slug>/prid/<id>`), 0 requests per query. Build/refresh weekly on the VM:
+   `python3 prindex.py build [pages.txt]` (robots.txt sitemaps, nested indexes, 2.5 s gap, max 400 files; `pages.txt` = optional brand/category URLs).
+2. **Link harvest**: set `PRINDEX_HARVEST=/path/harvest.txt` for `http_crawl.py`; product links on pages it already fetches are appended there and merged into the index (`Search.merge_harvest`, or `prindex.py harvest FILE`).
+3. **Web fallback** when the index misses: Brave Search API (`BRAVE_API_KEY`, free tier) else DuckDuckGo HTML, query `site:blinkit.com/prn <text>`; cached 24 h; hits join the index. `PRINDEX_WEB=0` turns it off.
+4. **Paste a Blinkit product link or a PRID**: always accepted.
+Weekly cron: `0 3 * * 0 cd /opt/blinkit-crawl/engine/deploy/oracle/whatsapp && python3 prindex.py build`.
