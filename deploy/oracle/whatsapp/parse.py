@@ -55,15 +55,16 @@ RE_RANDOM = re.compile(r"\b(?:random|sample)\s*(\d+)\b", re.I)
 RE_STATE = re.compile(r"\bstate\s+([a-z&]+(?: [a-z&]+)?)", re.I)
 RE_REGION = re.compile(r"\bregion\s+(north ?east|north|south|east|west|central)\b", re.I)
 RE_PIN = re.compile(r"\bpin(?:code)?s?\s*(?:prefix|starting(?: with)?|starts? with)?\s*(\d{2,6})\b", re.I)
-RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' ]+?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|near|within|\d+\s*per)\b|$)", re.I)
+RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' |]+?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|near|within|\d+\s*per)\b|$)", re.I)
 RE_PACK = re.compile(r"\b(?:pack|size)\s+(\d+(?:\.\d+)?\s*(?:kg|g|gm|gms|ml|l|ltr|litre|liter|pcs?|pc)s?)\b", re.I)
 RE_INSTOCK = re.compile(r"\bin[ -]?stock(?: only)?\b", re.I)
 RE_DISC = re.compile(r"\bdiscount\s*(?:>|over|above|more than|at least)?\s*(\d+(?:\.\d+)?)\s*%?", re.I)
-RE_DENSE = re.compile(r"\btop\s+(\d+)\s+(?:densest|dense|dens)\s*(?:areas?|clusters?|localit(?:y|ies))?(\s+(?:per|in each|for each|each)\s+city)?\b", re.I)
+RE_DENSE = re.compile(r"\btop\s+(\d+)\s+(?:densest|dense|dens)(?:\s+(?:areas?|clusters?|localit(?:y|ies)))?(\s+(?:per|in each|for each|each)\s+city)?\b", re.I)
 RE_AREA = re.compile(r"\bareas?\b", re.I)
 RE_LM1 = re.compile(r"\b(?:near|around)\s+([a-z][a-z0-9 &'.-]*?)\s+(\d+(?:\.\d+)?)\s*km\b", re.I)
 RE_LM2 = re.compile(r"\b(\d+(?:\.\d+)?)\s*km\s*(?:of|from|around)\s+([a-z][a-z0-9 &'.-]*?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|nearest|within|top|area|brand|\d+\s*per)\\b|$)", re.I)
 RE_XLSX = re.compile(r"\b(?:xlsx|excel)\b", re.I)
+RE_TARGET = re.compile(r"\btarget(?: price)?\s*₹?\s*(\d+(?:\.\d+)?)\b", re.I)
 
 
 def _take(rx, t):
@@ -79,7 +80,7 @@ def expand_groups(text, groups):
 
 
 def parse_request(text, rows, groups=None, rng=None, geocode=None):
-    """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad).
+    """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad, target).
     Grammar (all optional, any order):
       ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
       prid 111, 222                                       -> only these products
@@ -89,6 +90,7 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
       top 3 dense | top 2 dense per city                   -> the areas with the most stores
       nearest 5 6JWRCWRV+HR4 | within 10 km 6JWRCWRV+HR4  -> by distance to a plus code
       brand saffola | pack 1l | in stock | discount > 10%  -> row filters on the output CSV
+      target 199                                           -> report the share of listings priced at ₹199
       xlsx                                                 -> Excel output (one sheet per city)"""
     rng = rng or random
     t = expand_groups(text, groups)
@@ -98,6 +100,9 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     if prids:
         notes.append(f"{len(prids)} product(s)")
     xlsx = bool(RE_XLSX.search(t)); t = RE_XLSX.sub(" ", t)
+    m, t = _take(RE_TARGET, t)
+    target = float(m.group(1)) if m else None
+    if target: notes.append(f"target ₹{target:g}")
     rowf = {}
     m, t = _take(RE_DISC, t)
     if m: rowf["discount"] = float(m.group(1)); notes.append(f"discount > {m.group(1)}%")
@@ -197,7 +202,7 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None):
     order = {r["id"]: i for i, r in enumerate(rows)}
     base = sorted({r["id"]: r for r in base}.values(), key=lambda r: order[r["id"]])
     return {"stores": base, "unknown": unknown, "prids": prids, "xlsx": xlsx, "rowfilter": rowf,
-            "notes": notes, "bad": bad}
+            "notes": notes, "bad": bad, "target": target}
 
 
 def per_city(rows, n=1):

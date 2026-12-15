@@ -159,14 +159,26 @@ def audit_lines(res, metrics=DEFAULT_METRICS, top=3, name_len=34):
     return lines
 
 
+def target_line(path, target, ids=None):
+    """Share of in-stock listings priced exactly at `target` (₹), as one Done-summary line. None when nothing is in stock."""
+    n = hit = 0
+    for r in read_rows(path, ids):
+        if in_stock(r):
+            n += 1; hit += abs(num(r.get("price")) - target) < 0.005
+    if not n: return None
+    return f"🎯 {100 * hit / n:.0f}% of listings at ₹{target:g} ({hit}/{n} in stock)" + ("" if hit == n else f" · {n - hit} differ")
+
+
 def norm_pack(s):
     return re.sub(r"[^a-z0-9.]", "", (s or "").lower())
 
 
 def row_ok(r, f):
     """f: dict(brand, pack, instock, discount). Case-insensitive; brand/pack are substring matches."""
-    if f.get("brand") and f["brand"] not in (r.get("brand") or "").lower() and f["brand"] not in (r.get("name") or "").lower():
-        return False
+    if f.get("brand"):  # "a|b" = any of
+        hay = f"{(r.get('brand') or '').lower()} {(r.get('name') or '').lower()}"
+        if not any(b.strip() and b.strip() in hay for b in f["brand"].split("|")):
+            return False
     if f.get("pack") and f["pack"] not in norm_pack(r.get("unit")):
         return False
     if f.get("instock") and not in_stock(r):

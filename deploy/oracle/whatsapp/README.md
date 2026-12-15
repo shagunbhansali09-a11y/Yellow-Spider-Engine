@@ -59,3 +59,11 @@ Notes: `1 per city` picks the store closest to the city's centre. Regions and st
 (free OpenStreetMap Nominatim, 1 request/s, about 50 min for 2,633 stores, resumable), then replace `pids/http/location_map.csv` in the private repo with the result. The bot never calls Nominatim. Groups and schedules live in `state/bot_state.json`. Ad-hoc output older than 30 days is removed
 (`ADHOC_KEEP_DAYS`). Max stores per request: `ADHOC_MAX_STORES` (default 400).
 Tests: `python3 -m unittest discover -s deploy/oracle/whatsapp/tests`.
+
+## Plain-language requests (no AI, rules only)
+`nlu.py` rewrites free text into the grammar above before the usual did-you-mean and confirm card, so nothing starts unconfirmed.
+City aliases (blr, hyd, bombay, ncr...), groups (`metros`, `top 10 cities`, `all cities`/`everywhere` = 1 store per city), pack sizes
+(`1l`, `600ml`, `500g`), Hinglish/filler words, `marico` = all its brands, `at 199` (reported in Done as the share of listings at ₹199),
+`same as yesterday` / `run again` (re-runs your last request). Images, voice notes and videos get a polite "type it instead" + the menu.
+An uploaded Excel/CSV of product names is matched to PRIDs through `state/catalog.csv` (learned from finished crawls); names not in it
+are listed as skipped, and if none match the names become a name filter. Run tests: `python3 -m unittest discover -s tests`.
