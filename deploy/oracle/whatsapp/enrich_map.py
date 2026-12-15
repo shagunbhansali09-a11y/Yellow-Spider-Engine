@@ -37,6 +37,7 @@ def main(src, dst, cache_path, limit=0):
     for r in rows:
         if r["id"] in cache or (limit and asked >= limit):
             continue
+        t0 = time.time()
         for attempt in range(4):
             try:
                 d = reverse(r["lat"], r["lon"]); break
@@ -48,7 +49,7 @@ def main(src, dst, cache_path, limit=0):
         cf.write(json.dumps(d) + "\n"); cf.flush(); asked += 1
         if asked % 50 == 0:
             print(f"{len(cache)}/{len(rows)}", flush=True)
-        time.sleep(1.1)
+        time.sleep(max(0.0, 1.05 - (time.time() - t0)))  # at most 1 request/second, latency included
     fields = [k for k in rows[0].keys() if k not in NEW] + NEW
     with open(dst, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fields); w.writeheader()
