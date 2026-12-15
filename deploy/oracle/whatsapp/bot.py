@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analysis, cmds
+from geo import Geocoder
 from parse import load_map, parse_request
 from store import Store
 
@@ -19,6 +20,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 KEEP_DAYS = int(E("ADHOC_KEEP_DAYS", "30"))
 MAP = os.path.join(BASE, "state", "location_map.csv")
 jobs, seen, state = queue.Queue(), set(), {"running": None, "proc": None, "cancel": False}
+GEO = Geocoder(os.path.join(BASE, "state", "landmarks.json"))
 DB = Store(os.path.join(BASE, "state", "bot_state.json"))
 HELP = ("🕷️ *Yellow Spider* · Blinkit price crawler\n\n"
         "*What to crawl* (mix freely)\n"
@@ -30,7 +32,8 @@ HELP = ("🕷️ *Yellow Spider* · Blinkit price crawler\n\n"
         "• `state maharashtra` · `region south` (north, south, east, west, central, northeast)\n"
         "• `pin 560` (pincode prefix) · `area Bandra, Koramangala`\n"
         "• `top 5 dense` · `top 2 dense per city` (areas with the most stores)\n"
-        "• `nearest 5 6JWRCWRV+HR4` · `within 10 km 6JWRCWRV+HR4`\n\n"
+        "• `nearest 5 6JWRCWRV+HR4` · `within 10 km 6JWRCWRV+HR4`\n"
+        "• `near Phoenix Mall mumbai 3 km` (landmark radius)\n\n"
         "*Products and rows*\n"
         "• `prid 12345, 67890` only those products (much faster)\n"
         "• `brand saffola` · `pack 1l` · `in stock` · `discount > 10%`\n"
@@ -83,7 +86,7 @@ def start_job(sender, spec, scheduled=False):
     """Parse a crawl request and queue it. Returns None, or sends the reply itself."""
     refresh_map()
     rows = load_map(MAP)
-    req = parse_request(spec, rows, DB.d["groups"])
+    req = parse_request(spec, rows, DB.d["groups"], geocode=GEO)
     if req["bad"]:
         return send(sender, "⚠️ " + "\n".join(req["bad"]))
     sel = req["stores"]
@@ -163,7 +166,7 @@ def _handle(sender, text):
     if name == "save":
         if a["name"] in {r["city"].strip().lower() for r in load_map(MAP)} or a["name"] in ("help", "status", "all"):
             return send(sender, f"⚠️ `{a['name']}` is already a city or command name. Pick another group name.")
-        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"])
+        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO)
         if not req["stores"] or req["bad"]:
             return send(sender, "⚠️ That doesn't match any stores, not saved.")
         DB.d["groups"][a["name"]] = a["spec"]; DB.save()
@@ -175,7 +178,7 @@ def _handle(sender, text):
         g = DB.d["groups"]
         return send(sender, "*Saved groups*\n" + "\n".join(f"• *{k}* = {v}" for k, v in g.items()) if g else "No groups yet. Try `save north = delhi, noida`.")
     if name == "schedule":
-        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"])
+        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO)
         if not req["stores"] or req["bad"]:
             return send(sender, "⚠️ That doesn't match any stores, not scheduled.")
         i = DB.add("schedules", {"time": a["time"], "spec": a["spec"], "owner": sender, "last": ""})

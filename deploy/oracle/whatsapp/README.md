@@ -36,6 +36,7 @@ Price crawler only. Combine freely, e.g. `region south 1 per city prid 476608 in
 |---|---|
 | Sampling | `1 per city`, `3 per city`, `random 50`, `state maharashtra`, `region south`, `pin 560`, `nearest 5 <pluscode>`, `within 10 km <pluscode>` |
 | Areas | `area Bandra`, `area Koramangala, Indiranagar`, `pin 560`, `top 5 dense`, `top 2 dense per city` (needs the enriched map; `top N dense` falls back to ~2 km grid cells without it) |
+| Landmark | `near Phoenix Mall mumbai 3 km`, `2 km of Phoenix Mall pune` (looked up once on OpenStreetMap, cached in `state/landmarks.json`; adding the city avoids the wrong mall) |
 | Products | `prid 12345, 67890` crawls only those (minutes, not a full pass) |
 | Row filters | `brand saffola`, `pack 1l`, `in stock`, `discount > 10%` (applied to the CSV before upload) |
 | Output | CSV link + text summary (in-stock %, average price, cheapest/costliest store); add `xlsx` for an Excel file, one sheet per city (needs `python3-openpyxl`, installed by setup_whatsapp.sh) |

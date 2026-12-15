@@ -61,6 +61,8 @@ RE_INSTOCK = re.compile(r"\bin[ -]?stock(?: only)?\b", re.I)
 RE_DISC = re.compile(r"\bdiscount\s*(?:>|over|above|more than|at least)?\s*(\d+(?:\.\d+)?)\s*%?", re.I)
 RE_DENSE = re.compile(r"\btop\s+(\d+)\s+(?:densest|dense|dens)\s*(?:areas?|clusters?|localit(?:y|ies))?(\s+(?:per|in each|for each|each)\s+city)?\b", re.I)
 RE_AREA = re.compile(r"\bareas?\b", re.I)
+RE_LM1 = re.compile(r"\b(?:near|around)\s+([a-z][a-z0-9 &'.-]*?)\s+(\d+(?:\.\d+)?)\s*km\b", re.I)
+RE_LM2 = re.compile(r"\b(\d+(?:\.\d+)?)\s*km\s*(?:of|from|around)\s+([a-z][a-z0-9 &'.-]*?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|nearest|within|top|area|brand|\d+\s*per)\\b|$)", re.I)
 RE_XLSX = re.compile(r"\b(?:xlsx|excel)\b", re.I)
 
 
@@ -76,7 +78,7 @@ def expand_groups(text, groups):
     return text
 
 
-def parse_request(text, rows, groups=None, rng=None):
+def parse_request(text, rows, groups=None, rng=None, geocode=None):
     """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad).
     Grammar (all optional, any order):
       ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
@@ -117,6 +119,19 @@ def parse_request(text, rows, groups=None, rng=None):
             if f" {n} " in low:
                 area_terms.append(n); low = low.replace(f" {n} ", " ")
         t = RE_AREA.sub(" ", low) if area_terms else t
+    lm = None
+    m, t = _take(RE_LM1, t)
+    if m: lm = (m.group(1).strip(), float(m.group(2)))
+    else:
+        m, t = _take(RE_LM2, t)
+        if m: lm = (m.group(2).strip(), float(m.group(1)))
+    if lm:  # "Phoenix Mall mumbai" -> landmark "Phoenix Mall" + city mumbai (city narrows the stores and the lookup)
+        words = f" {lm[0].lower()} "
+        for c in sorted({r["city"].strip().lower() for r in rows}, key=len, reverse=True):
+            if f" {c} " in words:
+                words = words.replace(f" {c} ", " "); t += f" {c}"
+        name = " ".join(w for w in lm[0].split() if f" {w.lower()} " in words)
+        lm = (name or lm[0], lm[1])
     m, t = _take(RE_WITHIN, t); within = (float(m.group(1)), m.group(2)) if m else None
     m, t = _take(RE_NEAR, t); near = (int(m.group(1) or 1), m.group(2)) if m else None
     m, t = _take(RE_PER, t)
@@ -125,7 +140,7 @@ def parse_request(text, rows, groups=None, rng=None):
     m, t = _take(RE_REGION, t); region = m.group(1).lower().replace(" ", "") if m else None
     m, t = _take(RE_STATE, t); state = m.group(1).strip().lower() if m else None
     m, t = _take(RE_PIN, t); pin = m.group(1) if m else None
-    filtered = bool(area_terms) or any(x is not None for x in (near, within, per, rnd, pin, state, region, dense))
+    filtered = bool(area_terms) or any(x is not None for x in (near, within, per, rnd, pin, state, region, dense, lm))
     base, unknown = parse(t, rows)
     if not base and filtered:
         base = list(rows)
@@ -163,12 +178,22 @@ def parse_request(text, rows, groups=None, rng=None):
     if dense:
         base = densest(base, dense[0], dense[1])
         notes.append(f"top {dense[0]} dense areas" + (" per city" if dense[1] else ""))
+    if lm:
+        hint = {r["city"].strip().lower() for r in base}
+        hit = geocode(lm[0], hint.copy().pop() if len(hint) == 1 and len(base) != len(rows) else "") if geocode else None
+        if not hit:
+            bad.append(f"Couldn't find landmark \"{lm[0]}\". Try adding the city, e.g. `near Phoenix Mall mumbai {lm[1]:g} km`.")
+        else:
+            base = [r for r in base if km(hit[:2], (float(r["lat"]), float(r["lon"]))) <= lm[1]]
+            notes.append(f"within {lm[1]:g} km of {lm[0]} ({hit[2].split(',')[0]}, {hit[2].split(',')[-3].strip() if hit[2].count(',') > 3 else ''})".replace(", )", ")"))
     if per:
         base = per_city(base, per)
         notes.append(f"{per} per city")
     if rnd:
         base = rng.sample(base, min(rnd, len(base)))
         notes.append(f"random {rnd}")
+    if bad:
+        base = []
     order = {r["id"]: i for i, r in enumerate(rows)}
     base = sorted({r["id"]: r for r in base}.values(), key=lambda r: order[r["id"]])
     return {"stores": base, "unknown": unknown, "prids": prids, "xlsx": xlsx, "rowfilter": rowf,

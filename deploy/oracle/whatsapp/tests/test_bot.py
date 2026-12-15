@@ -90,6 +90,26 @@ class Parse(unittest.TestCase):
         r = parse.parse_request("top 1 dense", rows)
         self.assertEqual([x["city"] for x in r["stores"]], ["pune", "pune"])
 
+    def test_landmark_radius(self):
+        calls = []
+        def fake(name, hint=""):
+            calls.append((name, hint)); return (_c[0], _c[1], "Phoenix Mall, Lower Parel, Mumbai, Maharashtra, India")
+        r = parse.parse_request("near Phoenix Mall 3 km", ROWS, geocode=fake)
+        self.assertEqual([x["id"] for x in r["stores"]], ["900001"]); self.assertEqual(calls[-1], ("Phoenix Mall", ""))
+        r = parse.parse_request("2 km of Phoenix Mall mumbai brand saffola", ROWS, geocode=fake)
+        self.assertEqual([x["id"] for x in r["stores"]], ["900001"])
+        self.assertEqual(calls[-1], ("Phoenix Mall", "mumbai")); self.assertEqual(r["rowfilter"], {"brand": "saffola"})
+        r = parse.parse_request("around Phoenix Mall 10 km", ROWS, geocode=fake)
+        self.assertEqual([x["id"] for x in r["stores"]], ["900001", "900003"])
+        r = parse.parse_request("near Nowhere 3 km", ROWS, geocode=lambda n, h="": None)
+        self.assertTrue(r["bad"]); self.assertEqual(r["stores"], [])
+
+    def test_geocoder_cache(self):
+        import geo, json as _j
+        g = geo.Geocoder(os.path.join(TMP, "lm.json")); g.cache["x|"] = [1.0, 2.0, "X, India"]
+        self.assertEqual(g("X"), (1.0, 2.0, "X, India"))
+        g.cache["y|"] = None; self.assertIsNone(g("Y"))
+
     def test_pin_needs_column(self):
         r = self.sel("pin 560")
         self.assertTrue(r["bad"]); self.assertEqual(r["stores"], [])
