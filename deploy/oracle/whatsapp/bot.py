@@ -17,7 +17,8 @@ VERIFY, SECRET = E("WA_VERIFY_TOKEN", ""), E("WA_APP_SECRET", "")
 USERS = voice.parse_users(E("WA_ALLOWED", ""))  # "919111:Asha,919222:Ravi" (names optional) -> {number: name}
 ALLOWED = set(USERS)
 CONFIRM = E("WA_CONFIRM", "1") != "0"  # confirm card before every crawl a person types or taps (scheduled ones skip it)
-METRICS = E("WA_METRICS", analysis.DEFAULT_METRICS)  # headline lines of the Done message, in order
+METRICS = E("WA_METRICS", analysis.DEFAULT_METRICS)  # price-audit headline segments, in order (see analysis.PRODUCT_SEGMENTS)
+TOP_PRODUCTS = int(E("WA_TOP_PRODUCTS", "3"))  # products listed in the Done message (all are in the file)
 PER_STORE = float(E("ADHOC_SEC_PER_STORE", "14"))  # seconds per store for a full pass, drives the ETA
 PROFILE = {}  # sender -> WhatsApp profile name, fallback when WA_ALLOWED has no name
 pending = {}  # sender -> {"kind": "confirm"|"fix", "spec": str, "t": float}
@@ -365,33 +366,36 @@ def send_document(to, path, name, mime=XLSX):
 
 
 def finish_ok(job, took, csvp, url):
-    """Results first (headline), then the file as a WhatsApp document."""
+    """Price-consistency snapshot first, then the files as WhatsApp documents (store x product detail, per-product summary)."""
     sender, jid = job["sender"], job["jid"]
+    det = csvp[:-4] + "-prices.csv"; summ = csvp[:-4] + "-products.csv"
     try:
-        lines = analysis.headline(csvp, job["labels"], METRICS)
+        res = analysis.audit(csvp, job["labels"], job["ids"])
+        analysis.write_audit(res, det, summ)
+        lines = analysis.audit_lines(res, METRICS, TOP_PRODUCTS)
     except Exception as e:
-        print("headline failed:", e, flush=True)
-        lines = [f"📍 {job['n']} stores crawled"]
-    has_csv = os.path.exists(csvp)
-    tail = "📎 CSV attached" + (" + Excel next" if job["xlsx"] else "") + ". Reply *again* to re-run, ⭐ to save."
+        print("audit failed:", e, flush=True)
+        lines = [f"📍 {job['n']} stores crawled"]; det = csvp; summ = None
+    tail = "📎 Two files attached: every store, and one row per product. Stores that differ come first." + (" Excel next." if job["xlsx"] else "") + "\nReply *again* to re-run, ⭐ to save."
     text = voice.done_text(name_of(sender), job["title"], took, lines, tail)
     DB.d["last"][sender] = {"spec": job["spec"], "summary": text}; DB.save()
     DB.remember_msg(send(sender, text), job["spec"])
     day = datetime.now(IST).strftime("%d%b").lower()
     slug = re.sub(r"[^a-z0-9]+", "-", job["title"].lower()).strip("-")
     base = f"yellow-spider-{slug}-{day}"
-    if has_csv:
-        wamid = send_document(sender, csvp, base + ".csv", "text/csv")
+    if os.path.exists(det):
+        wamid = send_document(sender, det, base + "-stores.csv", "text/csv")
         if wamid: DB.remember_msg(wamid, job["spec"])
         elif url: send(sender, f"ℹ️ Couldn't attach the file. Download: {url}")
+        if summ and os.path.exists(summ): send_document(sender, summ, base + "-products.csv", "text/csv")
     elif url:
         send(sender, f"📄 File: {url}")
-    if job["xlsx"] and has_csv:
-        xp = csvp[:-4] + ".xlsx"
-        if not analysis.make_xlsx(csvp, xp, job["city"]):
-            send(sender, "ℹ️ Excel needs `python3-openpyxl` on the server. The CSV above has everything.")
+    if job["xlsx"] and os.path.exists(det):
+        xp = det[:-4] + ".xlsx"
+        if not analysis.make_xlsx(det, xp, job["city"]):
+            send(sender, "ℹ️ Excel needs `python3-openpyxl` on the server. The CSVs above have everything.")
         elif not send_document(sender, xp, base + ".xlsx"):
-            send(sender, "ℹ️ Couldn't send the Excel file. The CSV above has everything.")
+            send(sender, "ℹ️ Couldn't send the Excel file. The CSVs above have everything.")
 
 
 def worker():

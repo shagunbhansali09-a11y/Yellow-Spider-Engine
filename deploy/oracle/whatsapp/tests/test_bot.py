@@ -301,25 +301,51 @@ class Voice(unittest.TestCase):
         self.assertEqual(cmds.command("fav 2"), ("runfav", {"n": 2}))
 
 
-class Headline(unittest.TestCase):
+AUD = [  # one product at 5 stores: 3 at 180, 1 at 165, 1 at 185 (+ OOS at a sixth); second product only at one store
+    *[dict(location_id=str(900000 + i), product_id="1", name="Saffola Gold 1 L", unit="1 L", price=pr, mrp="200", inventory="5", brand="Saffola")
+      for i, pr in ((1, "180"), (2, "180"), (3, "180"), (4, "165"), (5, "185"))],
+    dict(location_id="900006", product_id="1", name="Saffola Gold 1 L", unit="1 L", price="0", mrp="200", inventory="0", brand="Saffola"),
+    dict(location_id="900001", product_id="2", name="Fortune Oil 500 ml", unit="500 ml", price="95", mrp="100", inventory="3", brand="Fortune")]
+LAB = {"900001": "Andheri W", "900002": "Powai", "900003": "Bandra", "900004": "Kurla", "900005": "Thane", "900006": "Vashi"}
+STORES = [str(900000 + i) for i in range(1, 7)]
+
+
+class Audit(unittest.TestCase):
     def setUp(self):
-        self.p = os.path.join(TMP, "h.csv"); write_csv(self.p, DATA)
-        self.lab = {"900001": "Andheri W, Mumbai", "900002": "Powai, Mumbai", "900004": "Kothrud, Pune"}
+        self.p = os.path.join(TMP, "au.csv"); write_csv(self.p, AUD)
+        self.res = analysis.audit(self.p, LAB, STORES)
 
-    def test_default_lines(self):
-        l = analysis.headline(self.p, self.lab)
-        self.assertEqual(l[0], "💰 Cheapest Saffola Gold 1 L: ₹170 (Andheri W, Mumbai)")
-        self.assertEqual(l[1], "📉 Biggest discount: 15% off Saffola Gold 1 L (Andheri W, Mumbai)")
-        self.assertEqual(l[2], "🟢 In stock at 75% of listings")
+    def test_product_stats(self):
+        p = self.res["products"][0]  # least consistent product first
+        self.assertEqual((p["name"], p["common"], round(p["share"]), p["min"], p["max"], p["mrp"]), ("Saffola Gold 1 L", 180, 60, 165, 185, 200))
+        self.assertEqual((p["oos"], p["not_listed"], p["differing"]), (1, 0, 2)); self.assertEqual(round(p["below_mrp"]), 100)
+        q = self.res["products"][1]; self.assertEqual((q["share"], q["not_listed"]), (100, 5))
 
-    def test_configurable_metrics(self):
-        l = analysis.headline(self.p, self.lab, "stores, bogus, spread, avg_discount")
-        self.assertEqual(len(l), 3); self.assertTrue(l[0].startswith("📍 3 stores"))
-        self.assertIn("₹170 to ₹200 across 3 stores", l[1]); self.assertEqual(l[2], "🏷️ Average discount: 7%")
+    def test_rows_differing_stores_first(self):
+        r = [x for x in self.res["rows"] if x["product_id"] == "1"]
+        self.assertEqual([x["status"] for x in r], ["DIFFERS", "DIFFERS", "SAME", "SAME", "SAME", "OOS"])
+        self.assertEqual((r[0]["store"], r[0]["diff"], r[0]["diff_pct"], r[0]["discount_pct"]), ("Kurla", "-15.00", "-8.3", "17.5"))
+        self.assertEqual(self.res["rows"][0]["product_id"], "1")  # worst product first
+        self.assertEqual(sum(x["status"] == "NOT LISTED" for x in self.res["rows"]), 5)
 
-    def test_empty(self):
-        write_csv(self.p, [DATA[2]])
-        self.assertEqual(analysis.headline(self.p, {}), ["No in-stock listings found in this run."])
+    def test_headline_default(self):
+        l = analysis.audit_lines(self.res)
+        self.assertEqual(l[0], "📍 6 stores · 2 products · 67% of listings at their most common price")  # (5*60%+1*100%)/6
+        self.assertEqual(l[1], "• Saffola Gold 1 L · ₹180 at 60% · range ₹165–185 · 1 OOS")
+        self.assertEqual(l[2], "   ↳ differs: Kurla ₹165, Thane ₹185")
+        self.assertEqual(l[3], "• Fortune Oil 500 ml · ₹95 at 100% · 5 not listed")
+
+    def test_headline_configurable(self):
+        l = analysis.audit_lines(self.res, "mrp,below_mrp,differs,discount", top=1)
+        self.assertEqual(l[0], "• Saffola Gold 1 L · MRP ₹200 · 100% below MRP · 2 differ · avg 11% off"); self.assertIn("1 more", l[-1])
+        self.assertEqual(analysis.audit_lines(analysis.audit(write_csv(self.p, []) or self.p, {}, [])), ["No listings found in this run."])
+
+    def test_files(self):
+        d, s = self.p + ".d", self.p + ".s"; analysis.audit(self.p, LAB, STORES); analysis.write_audit(self.res, d, s)
+        rows = list(csv.DictReader(open(d, encoding="utf-8")))
+        self.assertEqual(len(rows), 12); self.assertEqual(rows[0]["status"], "DIFFERS"); self.assertEqual(rows[0]["common_price"], "180")
+        sm = list(csv.DictReader(open(s, encoding="utf-8")))
+        self.assertEqual((sm[0]["common_price"], sm[0]["at_common_pct"], sm[0]["min_price"], sm[0]["max_price"], sm[0]["out_of_stock"]), ("180", "60", "165", "185", "1"))
 
 
 class Flows(unittest.TestCase):
@@ -371,19 +397,24 @@ class Flows(unittest.TestCase):
         bot.DB.remember_msg("wamid.OLD", "delhi"); bot.handle_text("1", "again", ctx="wamid.OLD"); self.assertEqual(bot.pending["1"]["spec"], "delhi")
         bot.handle_text("1", "fav 9"); self.assertIn("No such", self.sent[-1])
 
-    def test_done_message_and_file(self):
+    def test_done_message_and_files(self):
         docs = []
-        bot.send_document = lambda to, path, name, mime=None: (docs.append((name, mime)), "wamid.DOC")[1]
-        csvp = os.path.join(TMP, "d.csv"); write_csv(csvp, DATA)
-        job = dict(sender="1", jid="J1", n=3, xlsx=False, city={}, labels={"900001": "Andheri W, Mumbai", "900002": "Powai, Mumbai"},
-                   spec="mumbai", title="Mumbai", n_prids=0)
+        bot.send_document = lambda to, path, name, mime=None: (docs.append((name, mime)), "wamid.DOC%d" % len(docs))[1]
+        csvp = os.path.join(TMP, "d.csv"); write_csv(csvp, AUD)
+        job = dict(sender="1", jid="J1", n=6, xlsx=False, city={}, ids=STORES, labels=LAB, spec="mumbai", title="Mumbai", n_prids=0)
         bot.finish_ok(job, 340, csvp, "https://x/y.csv")
         t = self.sent[-1]
-        self.assertTrue(t.startswith("✅ *Mumbai done in 5m 40s*, Asha")); self.assertIn("💰 Cheapest", t); self.assertIn("📎 CSV attached", t)
-        self.assertEqual(docs[0][1], "text/csv"); self.assertTrue(docs[0][0].startswith("yellow-spider-mumbai-"))
-        self.assertEqual(bot.DB.d["msgspec"]["wamid.DOC"], "mumbai"); self.assertEqual(bot.DB.d["last"]["1"]["summary"], t)
-        for line in t.splitlines():  # brand voice: at most one emoji-led symbol per line
-            self.assertLessEqual(sum(ord(c) > 0x2000 for c in line.split("*")[0][:3]), 2)
+        self.assertTrue(t.startswith("📋 *Mumbai checked in 5m 40s*, Asha"))
+        self.assertIn("• Saffola Gold 1 L · ₹180 at 60% · range ₹165–185 · 1 OOS", t); self.assertIn("↳ differs: Kurla ₹165", t)
+        self.assertNotIn("Cheapest", t); self.assertIn("Two files attached", t)
+        self.assertEqual([d[0].split("-")[-1] for d in docs], ["stores.csv", "products.csv"]); self.assertEqual(docs[0][1], "text/csv")
+        self.assertEqual(bot.DB.d["msgspec"]["wamid.DOC1"], "mumbai"); self.assertEqual(bot.DB.d["last"]["1"]["summary"], t)
+
+    def test_done_falls_back_if_audit_breaks(self):
+        bot.send_document = lambda *a, **k: "w"
+        job = dict(sender="1", jid="J2", n=3, xlsx=False, city={}, ids=[], labels={}, spec="x", title="3 stores", n_prids=0)
+        bot.finish_ok(job, 60, os.path.join(TMP, "missing.csv"), "")
+        self.assertIn("3 stores crawled", self.sent[-1])
 
 
 if __name__ == "__main__":

@@ -34,7 +34,8 @@ Note: with the test number, messaging works only to numbers you added in step 2.
 - Every typed or tapped crawl gets a confirm card: stores, products, ETA, [Start] [Edit] [Cancel]. Scheduled runs skip it (`WA_CONFIRM=0` turns it off).
 - Typos get a did-you-mean (`difflib`): "Did you mean *Pune*?" [Yes] [No].
 - Progress: WhatsApp can't edit sent messages, so runs of 8+ stores post a bar at 25/50/75% (`▓▓▓▓▓░░░░░ 50%`); `progress` shows it any time.
-- Done is a headline (cheapest, biggest discount, stock; set `WA_METRICS` to change or reorder) and the CSV as a WhatsApp document. Add `xlsx` for Excel.
+- Built for brands auditing their own price presence on Blinkit. Done is a per-product price-consistency snapshot: most common price and its share of listings, range, plus OOS / not-listed counts, and the stores that differ. `WA_METRICS` picks and orders the segments (`overall,price,range,mrp,below_mrp,discount,differs,oos,notlisted`); `WA_TOP_PRODUCTS` (3) sets how many products show (least consistent first).
+- Two CSVs arrive as WhatsApp documents: `...-stores.csv` (one row per store x product: live price, MRP, discount %, stock, most common price, difference; stores that differ first) and `...-products.csv` (one row per product). Add `xlsx` for Excel.
 - `again` repeats your last crawl, `⭐` saves it, `favs` lists favourites, `fav 2` runs one. Replying *again* to any old result re-runs that result.
 - Clients: `WA_ALLOWED=919111111111:Asha,919222222222:Ravi`. Names are used in greetings (falls back to the WhatsApp profile name).
 

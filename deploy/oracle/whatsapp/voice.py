@@ -62,12 +62,12 @@ def list_msg(to, body, button, rows, title="Pick one"):
             {"id": i, "title": _clip(t, 24), **({"description": _clip(d, 72)} if d else {})} for i, t, d in rows[:10]]}]}}}
 
 
-MENU_ROWS = [("m:new", "🚀 New crawl", "Quick picks: 1 per city, regions, dense areas"),
+MENU_ROWS = [("m:new", "✅ New price check", "Quick picks: 1 per city, regions, dense areas"),
              ("m:cities", "📍 Pick a city", "Tap a city to crawl all its stores"),
              ("m:again", "🔁 Run last again", "Same request as your previous crawl"),
              ("m:favs", "⭐ Favourites", "Your saved crawls"),
-             ("m:last", "📊 Last results", "Re-read your most recent summary"),
-             ("m:sched", "⏰ Schedules", "Daily crawls on autopilot"),
+             ("m:last", "📊 Last report", "Re-read your most recent result"),
+             ("m:sched", "⏰ Schedules", "Daily price checks on autopilot"),
              ("m:help", "❓ Everything I understand", "Filters, shortcuts, examples")]
 QUICK = [("1 per city", "1 store per city", "Fast pulse of every city"), ("3 per city", "3 stores per city", "Wider spread"),
          ("region north", "Region North", None), ("region south", "Region South", None), ("region east", "Region East", None),
@@ -76,14 +76,14 @@ QUICK = [("1 per city", "1 store per city", "Fast pulse of every city"), ("3 per
 
 
 def menu(to, name, hour):
-    body = (f"{greeting(name, hour)}. {BRAND} here, Blinkit prices on demand.\n"
-            "What shall we crawl? Tap below, or just type a request.")
+    body = (f"{greeting(name, hour)}. {BRAND} here. I check how your prices are really showing on Blinkit.\n"
+            "Where shall we look? Tap below, or just type a request.")
     return list_msg(to, body, "Open menu", MENU_ROWS, "Yellow Spider")
 
 
 def quick_menu(to):
     rows = [(f"q:{s}", t, d) for s, t, d in QUICK] + [("q:custom", "✍️ Type my own", "e.g. pune prid 476608")]
-    return list_msg(to, "Pick a quick crawl. You can add filters on the next step.", "Choose", rows, "New crawl")
+    return list_msg(to, "Where should I check? You can add filters on the next step.", "Choose", rows, "New crawl")
 
 
 def city_menu(to, cities):
@@ -94,7 +94,7 @@ def city_menu(to, cities):
 
 def confirm_card(to, name, plan):
     """plan: dict(n, n_prids, eta, notes, label)"""
-    lines = [f"*{plan['label']}*", f"📍 {plan['n']} stores"]
+    lines = [f"*{plan['label']}*", f"📍 {plan['n']} store{'s' if plan['n'] != 1 else ''}"]
     lines.append(f"🛒 {plan['n_prids']} product{'s' if plan['n_prids'] != 1 else ''}" if plan["n_prids"] else f"🛒 All {FULL_PRIDS} products")
     lines.append(f"⏱️ ~{fmt_dur(plan['eta'])}")
     if plan.get("notes"):
@@ -119,7 +119,7 @@ def progress_text(done, n, elapsed, eta_left):
 
 
 def done_text(name, title, took, lines, tail):
-    head = f"✅ *{title} done in {fmt_dur(took)}*" + (f", {name}" if name else "")
+    head = f"📋 *{title} checked in {fmt_dur(took)}*" + (f", {name}" if name else "")
     return "\n".join([head, *lines, tail])
 
 
