@@ -137,8 +137,10 @@ def done_text(name, title, took, lines, tail):
 # ---- did-you-mean (stdlib difflib, no AI) ------------------------------------------------------------
 KEYWORDS = set("""crawl run per city cities each every random sample state region north south east west central northeast pin pincode
 prefix area areas top dense densest nearest closest near within around brand pack size stock discount over above prid prids xlsx excel
-store stores save delete again repeat help status progress cancel all day daily schedule schedules groups group favourite favourites
+target store stores save delete again repeat help status progress cancel all day daily schedule schedules groups group favourite favourites
 favorites fav last menu hello hi hey the and for with only more than least from this that please show give crawl mall""".split())
+import nlu
+KEYWORDS |= nlu.WORDS | set(nlu.PARENTS)
 
 
 def suggest(text, vocab):

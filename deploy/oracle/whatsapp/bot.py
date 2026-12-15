@@ -5,7 +5,7 @@ import glob, hashlib, hmac, json, os, queue, re, shutil, signal, subprocess, sys
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import analysis, cmds, voice
+import analysis, cmds, nlu, voice
 from geo import Geocoder
 from parse import RE_BRAND, area_names, load_map, parse_request
 from store import Store
@@ -30,6 +30,7 @@ MAP = os.path.join(BASE, "state", "location_map.csv")
 jobs, seen, state = queue.Queue(), set(), {"running": None, "proc": None, "cancel": False}
 GEO = Geocoder(os.path.join(BASE, "state", "landmarks.json"))
 DB = Store(os.path.join(BASE, "state", "bot_state.json"))
+CATALOG = nlu.Catalog(os.path.join(BASE, "state", "catalog.csv"))  # PRID <-> product names, learned from finished crawls
 HELP = ("🕷️ *Yellow Spider* · Blinkit price crawler\n\n"
         "*Shortcuts*\n"
         "• `menu` tap-through menu · `again` repeat your last crawl (or reply *again* to any result)\n"
@@ -37,6 +38,10 @@ HELP = ("🕷️ *Yellow Spider* · Blinkit price crawler\n\n"
         "*What to crawl* (mix freely)\n"
         "• Store IDs `900001`, plus codes `6JWRCWRV+HR4`, cities `pune mumbai`\n"
         "• Saved groups (see below)\n\n"
+        "*Just talk to me*\n"
+        "• `saffola gold 1l blr hyd chennai` · `parachute 600ml delhi ncr` · `marico all metros` · `oats at 199 everywhere`\n"
+        "• Hinglish works (`rate`, `mein`, `kya hai`), so do typos. `same as yesterday` re-runs. Send an Excel/CSV of product names with `top 10 cities`.\n"
+        "• Images and voice notes aren't supported yet.\n\n"
         "*Sampling*\n"
         "• `1 per city` · `3 per city`\n"
         "• `random 50`\n"
@@ -110,13 +115,13 @@ def label_map(rows):
 
 
 def vocab(rows):
-    v = {r["city"].strip().lower() for r in rows} | set(DB.d["groups"])
+    v = {r["city"].strip().lower() for r in rows} | set(DB.d["groups"]) | nlu.vocab_words(CATALOG)
     for r in rows:
         v.update(area_names(r))
     return v
 
 
-def start_job(sender, spec, scheduled=False, confirmed=False):
+def start_job(sender, spec, scheduled=False, confirmed=False, skipped=None):
     """Parse a crawl request. People get a did-you-mean (typos) and a confirm card first; scheduled runs go straight in."""
     if not confirmed:
         refresh_map()
@@ -126,6 +131,12 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
         if fixes:
             pending[sender] = {"kind": "fix", "spec": voice.apply_fixes(spec, fixes), "t": time.time()}
             return post(voice.did_you_mean(sender, fixes))
+    target = None
+    if not confirmed:  # plain-language message -> request grammar (idempotent on text already in the grammar)
+        nl = nlu.rewrite(spec, rows, CATALOG)
+        if not nl["spec"]:
+            return post(voice.menu(sender, name_of(sender), now_ist().hour))
+        spec = nl["spec"]
     eff, dflt = spec, BRANDS.get(sender)  # a client's default brand applies unless they name a brand or say "all brands"
     if re.search(r"\ball brands\b", eff, re.I):
         eff, dflt = re.sub(r"\ball brands\b", " ", eff, flags=re.I), None
@@ -134,6 +145,7 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
     else:
         dflt = None
     req = parse_request(eff, rows, DB.d["groups"], geocode=GEO)
+    req["unknown"] = list(req["unknown"]) + list(skipped or [])
     if dflt:
         req["notes"] = [n + " (your default)" if n.startswith("brand ") else n for n in req["notes"]]
     if req["bad"]:
@@ -146,6 +158,7 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
     if len(sel) > MAX_STORES:
         return send(sender, f"⚠️ *Too many stores*\n{len(sel)} is over the limit of {MAX_STORES}. Add a filter, e.g. `1 per city` or `random 100`.")
     cities = {r["city"].strip().lower() for r in sel}
+    PENDING_SKIP[sender] = list(skipped or [])
     if CONFIRM and not scheduled and not confirmed:
         pending[sender] = {"kind": "confirm", "spec": spec, "t": time.time()}
         return post(voice.confirm_card(sender, name_of(sender), {
@@ -175,7 +188,8 @@ def start_job(sender, spec, scheduled=False, confirmed=False):
     send(sender, msg)
     title = next(iter(cities)).title() if len(cities) == 1 else f"{len(sel)} stores"
     jobs.put({"sender": sender, "jid": jid, "dir": d, "n": len(sel), "xlsx": req["xlsx"], "ids": [r["id"] for r in sel],
-              "city": city_map(sel), "labels": label_map(sel), "spec": spec.strip(), "title": title, "n_prids": len(req["prids"])})
+              "city": city_map(sel), "labels": label_map(sel), "spec": spec.strip(), "title": title, "n_prids": len(req["prids"]),
+              "target": req["target"]})
 
 
 def done_count(jid):
@@ -246,7 +260,7 @@ def _action(sender, aid):
         p = pending.pop(sender, None)
         if not p or time.time() - p["t"] > 1800:
             return send(sender, "⌛ That one expired. Send your request again, or type `menu`.")
-        if aid == "go": return start_job(sender, p["spec"], confirmed=True)
+        if aid == "go": return start_job(sender, p["spec"], confirmed=True, skipped=PENDING_SKIP.pop(sender, None))
         if aid == "fix:y": return start_job(sender, p["spec"])
         if aid == "fix:n": return send(sender, "No problem. Send it again with the spelling you want.")
         if aid == "edit": return send(sender, f"✏️ Send the request again with your changes. I started from:\n`{p['spec']}`")
@@ -265,7 +279,8 @@ def _action(sender, aid):
 
 
 def _handle(sender, text, ctx=None):
-    c = cmds.command(text)
+    it = nlu.intent(text)  # "Hi!", "same as yesterday", "run again" (before cmds: "run the same..." would read as `run <spec>`)
+    c = (it, {}) if it else cmds.command(text)
     if c is None:
         return start_job(sender, text)
     name, a = c
@@ -386,6 +401,46 @@ def send_document(to, path, name, mime=XLSX):
         return None
 
 
+UNSUPPORTED = ("🙏 I can't read images or voice notes yet. Please type it instead, e.g. `saffola gold 1l mumbai`. "
+               "You can also send an Excel or CSV of product names. Here's the menu:")
+PENDING_SKIP = {}  # sender -> product names from an upload that matched nothing (shown on the confirm card)
+
+
+def handle_unsupported(sender):
+    """Image, voice note, video, sticker: say so politely and open the menu."""
+    try:
+        send(sender, UNSUPPORTED)
+        post(voice.menu(sender, name_of(sender), now_ist().hour))
+    except Exception as e:
+        print("unsupported handler error:", e, flush=True)
+
+
+def fetch_media(media_id):
+    """Download a WhatsApp media file (two calls: id -> url -> bytes, both with the token)."""
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    meta = json.load(urllib.request.urlopen(urllib.request.Request(f"https://graph.facebook.com/v21.0/{media_id}", headers=auth), timeout=30))
+    return urllib.request.urlopen(urllib.request.Request(meta["url"], headers=auth), timeout=60).read(5 << 20)
+
+
+def handle_document(sender, doc):
+    """A forwarded Excel/CSV of product names (+ optional caption like 'check these in top 10 cities')."""
+    try:
+        fn = doc.get("filename", "")
+        if not re.search(r"\.(xlsx|xlsm|csv|tsv|txt)$", fn, re.I):
+            return handle_unsupported(sender)
+        names = nlu.read_names(fetch_media(doc["id"]), fn)
+        if not names:
+            return send(sender, "🤔 I couldn't find product names in that file. Put one name per row, with a header like `product`.")
+        extra, miss = nlu.names_to_spec(names, CATALOG)
+        if not os.path.exists(MAP): refresh_map()
+        cap = nlu.rewrite(doc.get("caption", ""), load_map(MAP), CATALOG)["spec"]
+        if not cap: return send(sender, f"📎 Got {len(names)} products. Which cities? Reply with the same file caption, e.g. `top 10 cities` or `mumbai delhi`.")
+        start_job(sender, f"{cap} {extra}".strip(), confirmed=False, skipped=miss)
+    except Exception as e:
+        print("document error:", e, flush=True)
+        send(sender, f"❌ Couldn't read that file: {e}")
+
+
 def finish_ok(job, took, csvp, url):
     """Price-consistency snapshot first, then the files as WhatsApp documents (store x product detail, per-product summary)."""
     sender, jid = job["sender"], job["jid"]
@@ -394,6 +449,11 @@ def finish_ok(job, took, csvp, url):
         res = analysis.audit(csvp, job["labels"], job["ids"])
         analysis.write_audit(res, det, summ)
         lines = analysis.audit_lines(res, METRICS, TOP_PRODUCTS)
+        if job.get("target"):
+            tl = analysis.target_line(csvp, job["target"], set(job["ids"]))
+            if tl: lines.insert(0, tl)
+        try: CATALOG.learn(csvp)
+        except Exception as e: print("catalog learn failed:", e, flush=True)
     except Exception as e:
         print("audit failed:", e, flush=True)
         lines = [f"📍 {job['n']} stores crawled"]; det = csvp; summ = None
@@ -488,6 +548,11 @@ class H(BaseHTTPRequestHandler):
                         if m.get("type") == "text":
                             ctx = (m.get("context") or {}).get("id")
                             threading.Thread(target=handle_text, args=(sender, m["text"]["body"], ctx), daemon=True).start()
+                        elif m.get("type") in ("image", "audio", "voice", "video", "sticker"):
+                            threading.Thread(target=handle_unsupported, args=(sender,), daemon=True).start()
+                        elif m.get("type") == "document":
+                            d = dict(m["document"]); d["caption"] = d.get("caption", "")
+                            threading.Thread(target=handle_document, args=(sender, d), daemon=True).start()
                         elif m.get("type") == "interactive":
                             i = m["interactive"]; r = i.get("button_reply") or i.get("list_reply") or {}
                             if r.get("id"):
