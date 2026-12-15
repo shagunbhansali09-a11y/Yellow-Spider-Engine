@@ -1,5 +1,7 @@
 """Turn a WhatsApp text into store ids. Pure functions, no network."""
-import csv, re
+import csv, random, re
+from olc import decode, km
+from regions import region_of, state_of
 
 PLUS = re.compile(r"\b[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\b", re.I)
 ID = re.compile(r"\b9\d{5}\b")
@@ -41,3 +43,125 @@ def parse(text, rows):
         unknown.append(w)
     order = {r["id"]: i for i, r in enumerate(rows)}
     return sorted(picked.values(), key=lambda r: order[r["id"]]), unknown
+
+
+# ---- request grammar: selection + filters + options -------------------------------------------------
+_P = r"[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}"
+RE_PRID = re.compile(r"\bprids?\s*[:=]?\s*(\d[\d\s,]*)", re.I)
+RE_NEAR = re.compile(r"\b(?:nearest|closest|near)\s*(\d+)?\s*(?:stores?\s*)?(?:to|of)?\s*(" + _P + r")", re.I)
+RE_WITHIN = re.compile(r"\bwithin\s+(\d+(?:\.\d+)?)\s*km\s*(?:of|from)?\s*(" + _P + r")", re.I)
+RE_PER = re.compile(r"\b(one|\d+)\s*(?:stores?\s*|pin\s*codes?\s*|pincodes?\s*)?(?:per|in each|for each|each)\s*city\b", re.I)
+RE_RANDOM = re.compile(r"\b(?:random|sample)\s*(\d+)\b", re.I)
+RE_STATE = re.compile(r"\bstate\s+([a-z&]+(?: [a-z&]+)?)", re.I)
+RE_REGION = re.compile(r"\bregion\s+(north ?east|north|south|east|west|central)\b", re.I)
+RE_PIN = re.compile(r"\bpin(?:code)?s?\s*(?:prefix|starting(?: with)?|starts? with)?\s*(\d{2,6})\b", re.I)
+RE_BRAND = re.compile(r"\bbrand\s+([a-z0-9&' ]+?)(?=\s+(?:pack|size|in ?stock|discount|prid|xlsx|state|region|pin|random|sample|near|within|\d+\s*per)\b|$)", re.I)
+RE_PACK = re.compile(r"\b(?:pack|size)\s+(\d+(?:\.\d+)?\s*(?:kg|g|gm|gms|ml|l|ltr|litre|liter|pcs?|pc)s?)\b", re.I)
+RE_INSTOCK = re.compile(r"\bin[ -]?stock(?: only)?\b", re.I)
+RE_DISC = re.compile(r"\bdiscount\s*(?:>|over|above|more than|at least)?\s*(\d+(?:\.\d+)?)\s*%?", re.I)
+RE_XLSX = re.compile(r"\b(?:xlsx|excel)\b", re.I)
+
+
+def _take(rx, t):
+    m = rx.search(t)
+    return (m, rx.sub(" ", t, count=1)) if m else (None, t)
+
+
+def expand_groups(text, groups):
+    """Replace saved group names with their stored spec."""
+    for name, spec in (groups or {}).items():
+        text = re.sub(rf"\b{re.escape(name)}\b", f" {spec} ", text, flags=re.I)
+    return text
+
+
+def parse_request(text, rows, groups=None, rng=None):
+    """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad).
+    Grammar (all optional, any order):
+      ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
+      prid 111, 222                                       -> only these products
+      1 per city | 3 per city | random 50 | sample 50      -> sampling
+      state maharashtra | region south | pin 560           -> filters (pincode column needed for pin)
+      nearest 5 6JWRCWRV+HR4 | within 10 km 6JWRCWRV+HR4  -> by distance to a plus code
+      brand saffola | pack 1l | in stock | discount > 10%  -> row filters on the output CSV
+      xlsx                                                 -> Excel output (one sheet per city)"""
+    rng = rng or random
+    t = expand_groups(text, groups)
+    notes, bad = [], []
+    m, t = _take(RE_PRID, t)
+    prids = re.findall(r"\d+", m.group(1)) if m else []
+    if prids:
+        notes.append(f"{len(prids)} product(s)")
+    xlsx = bool(RE_XLSX.search(t)); t = RE_XLSX.sub(" ", t)
+    rowf = {}
+    m, t = _take(RE_DISC, t)
+    if m: rowf["discount"] = float(m.group(1)); notes.append(f"discount > {m.group(1)}%")
+    m, t = _take(RE_INSTOCK, t)
+    if m: rowf["instock"] = True; notes.append("in stock only")
+    m, t = _take(RE_PACK, t)
+    if m: rowf["pack"] = re.sub(r"\s+", "", m.group(1).lower()); notes.append(f"pack {rowf['pack']}")
+    m, t = _take(RE_BRAND, t)
+    if m: rowf["brand"] = m.group(1).strip().lower(); notes.append(f"brand {rowf['brand']}")
+    near = within = per = rnd = pin = None
+    state = region = None
+    m, t = _take(RE_WITHIN, t); within = (float(m.group(1)), m.group(2)) if m else None
+    m, t = _take(RE_NEAR, t); near = (int(m.group(1) or 1), m.group(2)) if m else None
+    m, t = _take(RE_PER, t)
+    if m: per = 1 if m.group(1).lower() == "one" else int(m.group(1))
+    m, t = _take(RE_RANDOM, t); rnd = int(m.group(1)) if m else None
+    m, t = _take(RE_REGION, t); region = m.group(1).lower().replace(" ", "") if m else None
+    m, t = _take(RE_STATE, t); state = m.group(1).strip().lower() if m else None
+    m, t = _take(RE_PIN, t); pin = m.group(1) if m else None
+    filtered = any(x is not None for x in (near, within, per, rnd, pin, state, region))
+    base, unknown = parse(t, rows)
+    if not base and filtered:
+        base = list(rows)
+    if state:
+        base = [r for r in base if state_of(r).lower() == state]
+        notes.append(f"state {state}")
+    if region:
+        base = [r for r in base if region_of(r) == region]
+        notes.append(f"region {region}")
+    if pin:
+        if not any(r.get("pincode") for r in rows):
+            bad.append("This location map has no pincode column yet, so `pin` filters can't work.")
+        base = [r for r in base if (r.get("pincode") or "").startswith(pin)]
+        notes.append(f"pin {pin}*")
+    for code, k in ((near and near[1], None), (within and within[1], None)):
+        if code:
+            try: decode(code)
+            except ValueError: bad.append(f"Bad plus code: {code}")
+    if near and not bad:
+        c = decode(near[1])
+        base = sorted(base, key=lambda r: km(c, (float(r["lat"]), float(r["lon"]))))[:near[0]]
+        notes.append(f"nearest {near[0]} to {near[1]}")
+    if within and not bad:
+        c = decode(within[1])
+        base = [r for r in base if km(c, (float(r["lat"]), float(r["lon"]))) <= within[0]]
+        notes.append(f"within {within[0]:g} km of {within[1]}")
+    if per:
+        base = per_city(base, per)
+        notes.append(f"{per} per city")
+    if rnd:
+        base = rng.sample(base, min(rnd, len(base)))
+        notes.append(f"random {rnd}")
+    order = {r["id"]: i for i, r in enumerate(rows)}
+    base = sorted({r["id"]: r for r in base}.values(), key=lambda r: order[r["id"]])
+    return {"stores": base, "unknown": unknown, "prids": prids, "xlsx": xlsx, "rowfilter": rowf,
+            "notes": notes, "bad": bad}
+
+
+def per_city(rows, n=1):
+    """n stores per city. n=1 -> the one closest to the city's centre; n>1 -> evenly spread over the list."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["city"].strip().lower(), []).append(r)
+    out = []
+    for rs in by.values():
+        if n == 1 and len(rs) > 1:
+            c = (sum(float(r["lat"]) for r in rs) / len(rs), sum(float(r["lon"]) for r in rs) / len(rs))
+            out.append(min(rs, key=lambda r: km(c, (float(r["lat"]), float(r["lon"])))))
+        elif len(rs) <= n:
+            out.extend(rs)
+        else:
+            out.extend(rs[int(i * len(rs) / n)] for i in range(n))
+    return out
