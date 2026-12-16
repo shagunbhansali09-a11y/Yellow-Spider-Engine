@@ -456,5 +456,22 @@ class Flows(unittest.TestCase):
         self.assertIn("3 stores checked", self.sent[-1])
 
 
+
+class NarrowByFilters(unittest.TestCase):
+    CAT = type("C", (), {"items": {"1": ("Saffola Active Pro Edible Oil", "1 L", "Saffola"), "2": ("Saffola Active Pro Edible Oil", "5 L", "Saffola"),
+                                    "3": ("Saffola Gold Oil", "1 L", "Saffola"), "4": ("Fortune Oil", "1 L", "Fortune")}})()
+
+    def test_brand_and_pack_narrow_prids_before_crawl(self):
+        r = parse.parse_request("mumbai brand saffola active pack 1l", ROWS, catalog=self.CAT)
+        self.assertEqual(r["prids"], ["1"])
+        self.assertEqual(voice.eta_seconds(len(r["stores"]), len(r["prids"])), voice.eta_seconds(len(r["stores"]), 1))
+
+    def test_brand_only_and_explicit_prid_wins(self):
+        self.assertEqual(parse.parse_request("mumbai brand saffola", ROWS, catalog=self.CAT)["prids"], ["1", "2", "3"])
+        self.assertEqual(parse.parse_request("mumbai prid 9 brand saffola", ROWS, catalog=self.CAT)["prids"], ["9"])
+
+    def test_unknown_brand_keeps_full_list(self):
+        self.assertEqual(parse.parse_request("mumbai brand nothing", ROWS, catalog=self.CAT)["prids"], [])
+
 if __name__ == "__main__":
     unittest.main()

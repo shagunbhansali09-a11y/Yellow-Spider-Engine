@@ -84,7 +84,28 @@ def expand_groups(text, groups):
     return text
 
 
-def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None):
+def narrow_prids(rowf, catalog=None, index=None):
+    """PRIDs whose name/brand/pack match the brand/pack filters, from the local catalog (learned from crawls) and the
+    PRID index (slugs). [] = nothing known. Lets the bot fetch only matching products instead of all of them."""
+    brands = [re.findall(r"[a-z0-9]+", b.lower()) for b in (rowf.get("brand") or "").split("|") if b.strip()]
+    pack = re.sub(r"[^a-z0-9.]", "", (rowf.get("pack") or "").lower())
+    if not brands and not pack:
+        return []
+    cands = {}  # prid -> (words, normalised pack text)
+    for p, (nm, unit, br) in (getattr(catalog, "items", None) or {}).items():
+        cands[p] = (set(re.findall(r"[a-z0-9]+", f"{nm} {br}".lower())), re.sub(r"[^a-z0-9.]", "", f"{unit} {nm}".lower()))
+    for p, slug in (getattr(index, "d", None) or {}).items():
+        if p not in cands:
+            cands[p] = (set(slug.split("-")), re.sub(r"[^a-z0-9.]", "", prindex.pack_of(slug)))
+    out = []
+    for p, (ws, pk) in cands.items():
+        if brands and not any(all(w in ws for w in b) for b in brands if b): continue
+        if pack and pack not in pk: continue
+        out.append(p)
+    return out
+
+
+def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None, catalog=None):
     """Full request -> dict(stores, unknown, prids, xlsx, rowfilter, notes, bad, target).
     Grammar (all optional, any order):
       ids / plus codes / city names / saved group names   -> base set (none given + a filter -> all stores)
@@ -236,6 +257,11 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None)
         else:
             products = res; prids = list(dict.fromkeys(prids + [x["prid"] for x in res]))
             notes.append(f"{len(res)} matching product{'s' if len(res) != 1 else ''}")
+    if (rowf.get("brand") or rowf.get("pack")) and not prids and not bad:  # narrow the product list BEFORE crawling
+        hit = narrow_prids(rowf, catalog, getattr(psearch, "index", None))
+        if hit:
+            prids = hit
+            notes.append(f"only {len(hit)} matching product{'s' if len(hit) != 1 else ''} fetched")
     if per:
         base = per_city(base, per)
         notes.append(f"{per} per city")
