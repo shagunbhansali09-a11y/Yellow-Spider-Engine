@@ -83,3 +83,6 @@ Blinkit's `/s/` search is blocked for us and is never called. Product text -> PR
 3. **Web fallback** when the index misses: Brave Search API (`BRAVE_API_KEY`, free tier) else DuckDuckGo HTML, query `site:blinkit.com/prn <text>`; cached 24 h; hits join the index. `PRINDEX_WEB=0` turns it off.
 4. **Paste a Blinkit product link or a PRID**: always accepted.
 Weekly cron: `0 3 * * 0 cd /opt/blinkit-crawl/engine/deploy/oracle/whatsapp && python3 prindex.py build`.
+Blinkit returns 403 for robots.txt/sitemap from the VM and via the home exit node, so `build` finds nothing there. The index then grows from
+**crawl catalog**: set `PRINDEX_CATALOG=/path/catalog.tsv` for `http_crawl.py` (every product name/unit seen on pages it already fetches),
+then `python3 prindex.py catalog /path/catalog.tsv` (daily, after the crawl) merges it. Plus the web fallback and pasted links.

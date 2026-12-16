@@ -90,6 +90,18 @@ def harvest(content):
         with open(HARVEST, "a") as f: f.write("".join(f"/prn/{a.decode().lower()}/prid/{b.decode()}\n" for a, b in found))
 
 
+CATALOG = os.environ.get("PRINDEX_CATALOG", "")  # file: every product (id, name, unit, brand) seen on fetched pages -> the bot's PRID index
+
+
+def catalog(items):
+    if not CATALOG or not items: return
+    seen = {}
+    for d in items.values():
+        pid, name = str(d.get("product_id", "")), str(d.get("product_name", "")).strip()
+        if pid and name: seen[pid] = "\t".join((pid, name.replace("\t", " "), str(d.get("unit", "")).replace("\t", " "), str(d.get("brand", "")).replace("\t", " ")))
+    with open(CATALOG, "a", encoding="utf-8") as f: f.write("\n".join(seen.values()) + "\n")
+
+
 def fetch(sess, prid, lat, lon, stats, pace):
     wait = 60
     for attempt in range(4):
@@ -173,6 +185,7 @@ def main():
                     time.sleep(a.delay * pace["mult"] * random.uniform(0.5, 1.5))
                     html = fetch(sess, seed, lat, lon, stats, pace)
                     items = parse(html)
+                    catalog(items)
                     # the store's own merchant is the one serving the seed itself
                     own = next((m for (m, p) in items if p == seed), None)
                     if own is None:
