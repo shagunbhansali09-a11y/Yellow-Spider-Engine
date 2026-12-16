@@ -95,6 +95,16 @@ class Index:
             if self.d.get(prid) != slug: n += self.d.get(prid) is None; self.d[prid] = slug
         return n
 
+    def add_catalog(self, text):
+        """Crawler catalog lines `prid<TAB>name<TAB>unit<TAB>brand` (from http_crawl.py PRINDEX_CATALOG) -> slugs. Needs no Blinkit request."""
+        n = 0
+        for line in (text or "").splitlines():
+            f = line.split("\t")
+            if len(f) < 2 or not f[0].isdigit(): continue
+            slug = "-".join(words(f[1] + " " + (f[2] if len(f) > 2 else "")))
+            if slug and self.d.get(f[0]) != slug: n += self.d.get(f[0]) is None; self.d[f[0]] = slug
+        return n
+
     def save(self):
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         with open(self.path + ".tmp", "w") as f: json.dump(self.d, f, separators=(",", ":"))
@@ -157,7 +167,9 @@ if __name__ == "__main__":
         print("new %d, total %d, files fetched %d" % ix.build(pages))
     elif len(sys.argv) > 2 and sys.argv[1] == "harvest":  # harvest a saved page: prindex.py harvest page.html
         print("new", ix.add_html(open(sys.argv[2], errors="replace").read())); ix.save()
+    elif len(sys.argv) > 2 and sys.argv[1] == "catalog":  # prindex.py catalog FILE: merge the crawler's catalog, then truncate it
+        print("new", ix.add_catalog(open(sys.argv[2], encoding="utf-8", errors="replace").read())); ix.save(); open(sys.argv[2], "w").close()
     elif len(sys.argv) > 2 and sys.argv[1] == "find":
         for r in ix.lookup(" ".join(sys.argv[2:])): print(r)
     else:
-        print("usage: prindex.py build [pages.txt] | harvest FILE | find QUERY; stats:", len(ix), "products")
+        print("usage: prindex.py build [pages.txt] | harvest FILE | catalog FILE | find QUERY; stats:", len(ix), "products")

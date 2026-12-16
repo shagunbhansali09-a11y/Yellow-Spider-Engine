@@ -107,6 +107,12 @@ class T1_Kalina_Snackible(ChatBase):
         self.assertEqual(self.prids(self.start(ids)), ["512340", "512399"]); self.assertIn("512399", bot.SEARCH.index.d)
         self.assertTrue(any("duckduckgo" in c and "site%3Ablinkit.com%2Fprn" in c for c in self.net.calls))
 
+    def test_catalog_from_crawled_pages_feeds_index(self):
+        bot.SEARCH.index.d.clear()
+        bot.SEARCH.index.add_catalog("512340\tSnackible Ragi Chips\t50 g\tSnackible\n100200\tLays Classic\t52 g\tLays\nbad line")
+        r = bot.SEARCH("snackible ragi")
+        self.assertEqual([(x["prid"], x["pack"]) for x in r], [("512340", "50 g")])
+
     def test_pasted_link_needs_no_lookup(self):
         n = len(self.net.calls)
         bot.handle_text("1", "https://blinkit.com/prn/snackible-ragi-chips-50-g/prid/512340 Kalina")
