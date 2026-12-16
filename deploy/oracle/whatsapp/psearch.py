@@ -51,6 +51,8 @@ class Search:
                 res = self.index.lookup(query)
             elif found is None and not len(self.index):
                 return BLOCKED
+        if not res:
+            return res  # never cache "nothing": the index fills daily and an empty hit would hide it for 24 h
         with _lock:
             self.cache[key] = {"t": time.time(), "r": res}
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)

@@ -113,6 +113,12 @@ class T1_Kalina_Snackible(ChatBase):
         r = bot.SEARCH("snackible ragi")
         self.assertEqual([(x["prid"], x["pack"]) for x in r], [("512340", "50 g")])
 
+    def test_empty_result_is_not_cached(self):
+        bot.SEARCH.index.d.clear(); bot.SEARCH.index.save()
+        self.assertEqual(bot.SEARCH("saffola oil"), [])
+        bot.SEARCH.index.add_catalog("360090\tSaffola Gold Blended Cooking Oil\t1 Ltr\tSaffola")
+        self.assertEqual([x["prid"] for x in bot.SEARCH("saffola oil")], ["360090"])
+
     def test_pasted_link_needs_no_lookup(self):
         n = len(self.net.calls)
         bot.handle_text("1", "https://blinkit.com/prn/snackible-ragi-chips-50-g/prid/512340 Kalina")
