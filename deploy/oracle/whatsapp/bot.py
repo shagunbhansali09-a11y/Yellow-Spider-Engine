@@ -166,7 +166,7 @@ def start_job(sender, spec, scheduled=False, confirmed=False, skipped=None, edit
         eff += f" brand {dflt}"
     else:
         dflt = None
-    req = parse_request(eff, rows, DB.d["groups"], geocode=GEO, psearch=SEARCH)
+    req = parse_request(eff, rows, DB.d["groups"], geocode=GEO, psearch=SEARCH, catalog=CATALOG)
     req["unknown"] = list(req["unknown"]) + list(skipped or [])
     if dflt:
         req["notes"] = [n + " (your default)" if n.startswith("brand ") else n for n in req["notes"]]
@@ -405,7 +405,7 @@ def _handle(sender, text, ctx=None):
     if name == "save":
         if a["name"] in {r["city"].strip().lower() for r in load_map(MAP)} or a["name"] in ("help", "status", "all"):
             return send(sender, f"⚠️ *{a['name']}* is already a city or command name. Pick another group name.")
-        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO, psearch=SEARCH)
+        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO, psearch=SEARCH, catalog=CATALOG)
         if not req["stores"] or req["bad"]:
             return send(sender, "⚠️ That doesn't match any stores, not saved.")
         DB.d["groups"][a["name"]] = a["spec"]; DB.save()
@@ -417,7 +417,7 @@ def _handle(sender, text, ctx=None):
         g = DB.d["groups"]
         return send(sender, "*Saved groups*\n" + "\n".join(f"• *{k}* = {v}" for k, v in g.items()) if g else "No groups yet. Try *save north = delhi, noida*.")
     if name == "schedule":
-        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO, psearch=SEARCH)
+        req = parse_request(a["spec"], load_map(MAP), DB.d["groups"], geocode=GEO, psearch=SEARCH, catalog=CATALOG)
         if not req["stores"] or req["bad"]:
             return send(sender, "⚠️ That doesn't match any stores, not scheduled.")
         i = DB.add("schedules", {"time": a["time"], "spec": a["spec"], "owner": sender, "last": ""})
