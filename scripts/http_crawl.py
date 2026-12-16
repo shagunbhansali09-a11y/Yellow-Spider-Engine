@@ -79,6 +79,17 @@ class Blocked(Exception):
     pass
 
 
+HARVEST = os.environ.get("PRINDEX_HARVEST", "")  # file: product links seen on fetched pages, merged into the bot's PRID index
+_LINK = re.compile(rb"/prn/([a-z0-9][a-z0-9-]*)/prid/(\d+)", re.I)
+
+
+def harvest(content):
+    if not HARVEST: return
+    found = {m for m in _LINK.findall(content) if m[0].lower() != b"x"}
+    if found:
+        with open(HARVEST, "a") as f: f.write("".join(f"/prn/{a.decode().lower()}/prid/{b.decode()}\n" for a, b in found))
+
+
 def fetch(sess, prid, lat, lon, stats, pace):
     wait = 60
     for attempt in range(4):
@@ -87,6 +98,7 @@ def fetch(sess, prid, lat, lon, stats, pace):
         stats["bytes"] += int(r.headers.get("Content-Length") or len(r.content) // 9)
         if r.status_code == 200:
             pace["clean"] += 1
+            harvest(r.content)
             if pace["clean"] >= 40:  # 40 clean pages in a row: recover from backoff, then ease down to the floor
                 pace["mult"] = max(pace["floor"], pace["mult"] * 0.8); pace["clean"] = 0
             return r.content

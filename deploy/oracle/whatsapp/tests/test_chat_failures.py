@@ -3,7 +3,7 @@ import ast, csv, json, os, shutil, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 TMP = tempfile.mkdtemp()
 os.environ["CRAWL_DIR"] = TMP
-import bot, geo, nlu, parse, places, psearch, voice
+import bot, geo, nlu, parse, places, prindex, psearch, voice
 
 FX = os.path.join(os.path.dirname(__file__), "fixtures")
 def fx(name):
@@ -23,20 +23,26 @@ class Net:
                                  "photon_mumbai_university.json" if "university" in q else "photon_nothing.json"))
         return [{"lat": "19.0759", "lon": "72.8656", "display_name": "Kalina, Mumbai, Maharashtra, India"}] if "kalina" in url.lower() else []
 
-    def search_get(self, url, lat, lon):
+    def fetch(self, url, timeout=20, raw=False):
+        """Blinkit robots.txt + sitemap and DuckDuckGo, all from fixtures. `blocked` = nothing reachable."""
         self.calls.append(url)
         if self.blocked: return None
-        return fx("blinkit_search_snackible.html") if "snackible" in url.lower() else "<html></html>"
+        if url.endswith("/robots.txt"): return "User-agent: *\nAllow: /\nSitemap: https://blinkit.com/sitemap.xml\n"
+        if url.endswith("sitemap.xml"): return fx("blinkit_sitemap_sample.xml")
+        if "duckduckgo" in url: return fx("ddg_snackible.html") if "snackible" in url.lower() else "<html></html>"
+        return None
 
 
 class ChatBase(unittest.TestCase):
     def setUp(self):
         self.net = Net()
-        geo._http_json, psearch._get = self.net.http_json, self.net.search_get
-        for f in ("lm.json", "ps.json"):
+        geo._http_json, prindex.fetch = self.net.http_json, self.net.fetch
+        prindex._robots.clear()
+        for f in ("lm.json", "ps.json", "pi.json"):
             try: os.remove(os.path.join(TMP, f))
             except OSError: pass
-        bot.GEO, bot.SEARCH = geo.Geocoder(os.path.join(TMP, "lm.json")), psearch.Search(os.path.join(TMP, "ps.json"))
+        bot.GEO, bot.SEARCH = geo.Geocoder(os.path.join(TMP, "lm.json")), psearch.Search(os.path.join(TMP, "ps.json"), os.path.join(TMP, "pi.json"))
+        if not getattr(self, "empty_index", False): bot.SEARCH.index.build()  # weekly sitemap build, from the fixture
         self.sent, self.posts = [], []
         bot.send = lambda to, text: self.sent.append(text)
         bot.post = lambda payload: (self.posts.append(payload), "wamid.%d" % len(self.posts))[1]
@@ -82,12 +88,30 @@ class T1_Kalina_Snackible(ChatBase):
 
     def test_no_match_says_so(self):
         bot.handle_text("1", "Product - zzzz qqqq in Kalina")
-        self.assertIn("I couldn't find any Blinkit products matching 'zzzz qqqq'. Try a shorter product name or send a PRID.", self.sent[-1])
+        self.assertIn("I couldn't find any Blinkit products matching 'zzzz qqqq' in my index. Try a shorter name, or paste the Blinkit product link or a PRID.", self.sent[-1])
 
     def test_search_blocked_is_reported_not_bypassed(self):
-        self.net.blocked = True
+        self.net.blocked = True; bot.SEARCH.index.d.clear()
         bot.handle_text("1", "snackible ragi chips in Kalina")
-        self.assertIn("couldn't reach Blinkit search", self.sent[-1]); self.assertNotIn("location", self.sent[-1].lower())
+        self.assertIn("product index is empty", self.sent[-1]); self.assertNotIn("location", self.sent[-1].lower())
+
+    def test_no_blinkit_search_url_is_ever_fetched(self):
+        bot.handle_text("1", "snackible ragi chips in Kalina")
+        self.assertFalse(any("blinkit.com/s/" in c for c in self.net.calls))
+        self.assertEqual([c for c in self.net.calls if "blinkit" in c and "robots" not in c], ["https://blinkit.com/sitemap.xml"])
+
+    def test_web_fallback_when_index_misses_and_grows_index(self):
+        bot.SEARCH.index.d.clear()
+        bot.handle_text("1", "snackible ragi chips in Kalina")
+        text, ids = self.card(); self.assertIn("matching product", text)
+        self.assertEqual(self.prids(self.start(ids)), ["512340", "512399"]); self.assertIn("512399", bot.SEARCH.index.d)
+        self.assertTrue(any("duckduckgo" in c and "site%3Ablinkit.com%2Fprn" in c for c in self.net.calls))
+
+    def test_pasted_link_needs_no_lookup(self):
+        n = len(self.net.calls)
+        bot.handle_text("1", "https://blinkit.com/prn/snackible-ragi-chips-50-g/prid/512340 Kalina")
+        text, ids = self.card(); self.assertEqual(self.prids(self.start(ids)), ["512340"])
+        self.assertFalse(any("duckduckgo" in c for c in self.net.calls[n:]))
 
     def test_product_only_waits_for_a_place(self):
         bot.handle_text("1", "Search for snackible")

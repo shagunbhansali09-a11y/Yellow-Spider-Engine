@@ -1,6 +1,6 @@
 """Turn a WhatsApp text into store ids. Pure functions, no network."""
 import csv, random, re
-import places
+import places, prindex
 from olc import decode, km
 from regions import region_of, state_of
 
@@ -102,11 +102,13 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None)
     rng = rng or random
     t = expand_groups(text, groups)
     notes, bad = [], []
+    pasted = [x["prid"] for x in prindex.from_text(t) if x["slug"]]  # pasted Blinkit product links
+    t = re.sub(r"(?:https?://)?(?:www\.)?blinkit\.com/prn/\S+", " ", t)
     m, t = _take(RE_PLACE, t); place = m.group(1).strip() if m else None
     m, t = _take(RE_PRODUCT, t); prod_q = m.group(1).strip() if m else None
     m, t = _take(RE_UNK, t); unk = m.group(1).strip() if m else None
     m, t = _take(RE_PRID, t)
-    prids = re.findall(r"\d+", m.group(1)) if m else []
+    prids = list(dict.fromkeys(pasted + (re.findall(r"\d+", m.group(1)) if m else [])))
     if prids:
         notes.append(f"{len(prids)} product(s)")
     xlsx = bool(RE_XLSX.search(t)); t = RE_XLSX.sub(" ", t)
@@ -228,9 +230,9 @@ def parse_request(text, rows, groups=None, rng=None, geocode=None, psearch=None)
         la, lo = (float(base[0]["lat"]), float(base[0]["lon"])) if base and len(base) != len(rows) else (None, None)
         res = psearch(prod_q, la, lo) if psearch else None
         if res == "blocked":
-            bad.append("I couldn't reach Blinkit search just now. Try again in a minute, or send a PRID, e.g. prid 476608.")
+            bad.append("My product index is empty and web search didn't answer, so I can't look that up yet. Paste the Blinkit product link or send a PRID, e.g. prid 476608.")
         elif not res:
-            bad.append(f"I couldn't find any Blinkit products matching '{prod_q}'. Try a shorter product name or send a PRID.")
+            bad.append(f"I couldn't find any Blinkit products matching '{prod_q}' in my index. Try a shorter name, or paste the Blinkit product link or a PRID.")
         else:
             products = res; prids = list(dict.fromkeys(prids + [x["prid"] for x in res]))
             notes.append(f"{len(res)} matching product{'s' if len(res) != 1 else ''}")

@@ -150,6 +150,7 @@ def start_job(sender, spec, scheduled=False, confirmed=False, skipped=None, edit
         refresh_map()
     rows = load_map(MAP)
     if not confirmed:  # plain-language message -> request grammar (idempotent on text already in the grammar)
+        spec = re.sub(r"(?:https?://)?(?:www\.)?blinkit\.com/prn/[a-z0-9-]+/prid/(\d+)\S*", r" prid \1 ", spec, flags=re.I)  # pasted Blinkit link = PRID
         raw, nl = spec, nlu.rewrite(spec, rows, CATALOG)
         if not nl["spec"]:
             return post(voice.menu(sender, name_of(sender), now_ist().hour))
